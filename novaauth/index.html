@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f7fb" />
+    <title>Nova Auth</title>
+    <meta name="description" content="Advanced Luau protection, licensing and secure script delivery." />
+    <meta property="og:title" content="Nova Auth" />
+    <meta property="og:description" content="Advanced Luau protection, licensing and secure script delivery." />
+    <meta property="og:image" content="/public/novaauth/icon-512.png" />
+    <link rel="icon" href="/public/novaauth/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="/public/novaauth/icon.svg" />
+    <link rel="apple-touch-icon" href="/public/novaauth/icon-192.png" />
+    <link rel="manifest" href="/public/novaauth/manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      (() => {
+        const saved = localStorage.getItem('nova-theme') || 'SYSTEM';
+        document.documentElement.dataset.theme = saved.toLowerCase();
+      })();
+    </script>
+    <link rel="stylesheet" href="/novaauth/style.css" />
+    <script type="importmap">
+      { "imports": { "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.108.1" } }
+    </script>
+  </head>
+  <body>
+    <div id="nova-app"></div>
+    <script type="module" src="/novaauth/app.js"></script>
+  </body>
+</html>

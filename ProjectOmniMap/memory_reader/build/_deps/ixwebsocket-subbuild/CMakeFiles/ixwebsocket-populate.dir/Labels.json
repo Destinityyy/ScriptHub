@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/ixwebsocket-populate"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/36d35a7be0cb21b8aabb5586a4e6d526/ixwebsocket-populate.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/8b6de4f891106f890057f700d3fdd2f4/ixwebsocket-populate-complete.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-build.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-configure.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-download.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-install.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-mkdir.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-patch.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-test.rule"
+		},
+		{
+			"file" : "C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-subbuild/CMakeFiles/30114872c612b3b42341a9dd714bf872/ixwebsocket-populate-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"ixwebsocket-populate"
+		],
+		"name" : "ixwebsocket-populate"
+	}
+}

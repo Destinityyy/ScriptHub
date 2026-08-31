@@ -1,0 +1,14 @@
+# Target labels
+ nlohmann_json-populate
+# Source files and their labels
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/nlohmann_json-populate
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/a77d8ec96b65cc0f0ddfb440a08f7477/nlohmann_json-populate.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/bdc78db9180ab2bc68c1e5c7370c4cba/nlohmann_json-populate-complete.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-build.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-configure.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-download.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-install.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-mkdir.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-patch.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-test.rule
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/CMakeFiles/fdac4a762c41870489cb7ad18e9edb88/nlohmann_json-populate-update.rule

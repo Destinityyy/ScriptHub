@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ScriptHub - The Best Roblox Scripts, Lua Scripts & Script Library</title>
+  <meta name="description" content="Discover, search, and download the best Roblox scripts, Lua scripts, and script hubs. Join the ultimate script library and community for Roblox scripting resources.">
+  <meta name="keywords" content="script, scripts, Roblox script, Roblox scripts, Lua script, Lua scripts, script library, script hub, scripting resources, Roblox Studio, Lua programming">
+  <link rel="canonical" href="https://scripthub.online/">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://esm.sh">
+  
+  <!-- Open Graph / Facebook -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://scripthub.online/">
+  <meta property="og:title" content="ScriptHub - The Best Roblox Scripts, Lua Scripts & Script Library">
+  <meta property="og:description" content="Discover, search, and download the best Roblox scripts, Lua scripts, and script hubs. Join the ultimate script library and community for Roblox scripting resources.">
+  <meta property="og:image" content="https://scripthub.online/assets/og-image.png">
+
+  <!-- Twitter -->
+  <meta property="twitter:card" content="summary_large_image">
+  <meta property="twitter:url" content="https://scripthub.online/">
+  <meta property="twitter:title" content="ScriptHub - The Best Roblox Scripts, Lua Scripts & Script Library">
+  <meta property="twitter:description" content="Discover, search, and download the best Roblox scripts, Lua scripts, and script hubs. Join the ultimate script library and community for Roblox scripting resources.">
+  <meta property="twitter:image" content="https://scripthub.online/assets/og-image.png">
+  <base href="/">
+  <link rel="stylesheet" href="src/style.css">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1762526561836031"
+  crossorigin="anonymous"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "@supabase/ssr": "https://esm.sh/@supabase/ssr@0.12.0",
+      "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2.108.1"
+    }
+  }
+  </script>
+</head>
+<body>
+
+  <!-- Announcement Banner -->
+  <div class="announcement-banner hidden" id="announcement-banner">
+    <div class="announcement-content">
+      <p id="announcement-message"></p>
+      <button class="announcement-dismiss-btn" id="announcement-dismiss-btn" aria-label="Dismiss announcement">Okay!</button>
+    </div>
+  </div>
+
+  <!-- Header Section -->
+  <header>
+    <div class="container header-container">
+      <div class="logo-area">
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-primary);"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+        ScriptHub
+      </div>
+
+      <button class="header-burger-btn" id="header-burger-btn" aria-label="Open navigation menu" aria-expanded="false">
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
+      <!-- Navigation Links -->
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-route="home">Home</button>
+        <button class="nav-tab" data-route="upload">Upload</button>
+        <button class="nav-tab" data-route="trending">Trending</button>
+        <button class="nav-tab" data-route="rules">Rules</button>
+        <button class="nav-tab" data-route="executors">Executors</button>
+        <button class="nav-tab" data-route="beta">Beta</button>
+        <button class="nav-tab" data-route="docs">Docs</button>
+        <a class="nav-tab" href="https://discord.gg/yeDU5KcS7a" target="_blank" rel="noopener noreferrer">Discord</a>
+      </nav>
+
+      <!-- Right Header Actions -->
+      <div class="header-actions">
+        <!-- Notification bell -->
+        <button class="action-icon-btn" id="notif-bell-btn" title="Notifications">
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+          <span class="notif-badge hidden" id="notif-count-badge">0</span>
+        </button>
+
+        <!-- Notifications Dropdown -->
+        <div class="notif-dropdown" id="notif-dropdown">
+          <div class="notif-header">
+            <span>Activity</span>
+            <button class="notif-clear-btn" id="notif-clear-btn">Clear All</button>
+          </div>
+          <div class="notif-body" id="notif-list-body">
+            <!-- Populated via script -->
+          </div>
+        </div>
+
+        <!-- Session & Menu Container -->
+        <div id="user-menu-container">
+          <!-- Populated by App class -->
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Mount Container -->
+  <main class="container" id="app">
+    <!-- Injected dynamically via client-side routing modules -->
+  </main>
+
+  <!-- Footer Section -->
+  <footer>
+    <div class="container">
+      <p>&copy; 2026 ScriptHub Platform. Empowering Roblox Script Developers Globally.</p>
+    </div>
+  </footer>
+
+  <!-- App Bootstrap JS -->
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

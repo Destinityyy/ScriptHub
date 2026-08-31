@@ -1,0 +1,92 @@
+{
+  "Cache": {
+    "WorldScale": 7.0,
+    "OffsetX": 1000,
+    "OffsetY": 1000,
+    "MapImageURL": "/cloud-map/maps/cache.webp"
+  },
+  "Ancient": {
+    "WorldScale": 5.0,
+    "OffsetX": 1500,
+    "OffsetY": 1200,
+    "MapImageURL": "/cloud-map/maps/ancient.webp"
+  },
+  "Anubis": {
+    "WorldScale": 6.0,
+    "OffsetX": 800,
+    "OffsetY": 1100,
+    "MapImageURL": "/cloud-map/maps/anubis.webp"
+  },
+  "Dust 2": {
+    "WorldScale": 4.5,
+    "OffsetX": 900,
+    "OffsetY": 900,
+    "MapImageURL": "/cloud-map/maps/dust2.webp"
+  },
+  "Inferno": {
+    "WorldScale": 5.5,
+    "OffsetX": 1100,
+    "OffsetY": 950,
+    "MapImageURL": "/cloud-map/maps/inferno.webp"
+  },
+  "Italy": {
+    "WorldScale": 4.0,
+    "OffsetX": 1200,
+    "OffsetY": 800,
+    "MapImageURL": "/cloud-map/maps/italy.webp"
+  },
+  "Mirage": {
+    "WorldScale": 6.5,
+    "OffsetX": 700,
+    "OffsetY": 1300,
+    "MapImageURL": "/cloud-map/maps/mirage.webp"
+  },
+  "Nuke": {
+    "WorldScale": 7.5,
+    "OffsetX": 1300,
+    "OffsetY": 700,
+    "MapImageURL": "/cloud-map/maps/nuke.webp"
+  },
+  "Office": {
+    "WorldScale": 3.5,
+    "OffsetX": 1400,
+    "OffsetY": 1100,
+    "MapImageURL": "/cloud-map/maps/office.webp"
+  },
+  "Overpass": {
+    "WorldScale": 6.0,
+    "OffsetX": 950,
+    "OffsetY": 1050,
+    "MapImageURL": "/cloud-map/maps/overpass.webp"
+  },
+  "Train": {
+    "WorldScale": 5.0,
+    "OffsetX": 1050,
+    "OffsetY": 850,
+    "MapImageURL": "/cloud-map/maps/train.webp"
+  },
+  "Vertigo": {
+    "WorldScale": 5.0,
+    "OffsetX": 850,
+    "OffsetY": 1250,
+    "MapImageURL": "/cloud-map/maps/vertigo.webp"
+  },
+  "Warden": {
+    "WorldScale": 4.0,
+    "OffsetX": 1150,
+    "OffsetY": 900,
+    "MapImageURL": "/cloud-map/maps/warden.webp"
+  },
+  "Stronghold": {
+    "WorldScale": 5.5,
+    "OffsetX": 750,
+    "OffsetY": 1150,
+    "MapImageURL": "/cloud-map/maps/stronghold.webp"
+  },
+  "Alpine": {
+    "WorldScale": 4.5,
+    "OffsetX": 1250,
+    "OffsetY": 950,
+    "MapImageURL": "/cloud-map/maps/alpine.webp"
+  }
+}

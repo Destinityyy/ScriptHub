@@ -1,0 +1,9 @@
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/CMakeFiles/OmniMapReader.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/CMakeFiles/INSTALL.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/CMakeFiles/ALL_BUILD.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/CMakeFiles/ZERO_CHECK.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-build/CMakeFiles/ixwebsocket.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-build/CMakeFiles/INSTALL.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/ixwebsocket-build/CMakeFiles/ALL_BUILD.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-build/CMakeFiles/INSTALL.dir
+C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-build/CMakeFiles/ALL_BUILD.dir

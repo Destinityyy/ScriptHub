@@ -1,0 +1,10 @@
+^C:\USERS\PC\SCRIPTHUB2\PROJECTOMNIMAP\MEMORY_READER\BUILD\_DEPS\NLOHMANN_JSON-SUBBUILD\CMAKEFILES\A77D8EC96B65CC0F0DDFB440A08F7477\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SC:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild -BC:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/pc/ScriptHub2/ProjectOmniMap/memory_reader/build/_deps/nlohmann_json-subbuild/nlohmann_json-populate.slnx
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

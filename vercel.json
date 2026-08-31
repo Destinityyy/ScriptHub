@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    {
+      "source": "/novaauth",
+      "destination": "/novaauth/index.html"
+    },
+    {
+      "source": "/novaauth/:path((?!.*\\.(?:js|css|png|jpg|jpeg|svg|ico|woff2|webmanifest)$).*)",
+      "destination": "/novaauth/index.html"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

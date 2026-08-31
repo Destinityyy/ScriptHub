@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Project OmniMap - CS2 Radar</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="password-modal" class="modal">
+        <div class="modal-content">
+            <h2>Enter Password</h2>
+            <input type="password" id="password-input" placeholder="Password">
+            <button id="password-submit">Submit</button>
+            <p id="password-error" class="error-message"></p>
+        </div>
+    </div>
+
+    <div id="radar-container" style="display: none;">
+        <canvas id="radarCanvas"></canvas>
+        <div id="map-selector">
+            <label for="map-dropdown">Select Map:</label>
+            <select id="map-dropdown"></select>
+        </div>
+    </div>
+
+    <script type="module" src="config.js"></script>
+    <script type="module" src="radar.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="C:\Users\pc\ScriptHub2\ProjectOmniMap\memory_reader\build\_deps\nlohmann_json-subbuild\CMakeFiles\a77d8ec96b65cc0f0ddfb440a08f7477\generate.stamp.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{2D9710F6-9AA5-3962-AE0B-D89C534F804C}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

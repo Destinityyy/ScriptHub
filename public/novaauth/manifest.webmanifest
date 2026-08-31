@@ -1,0 +1,13 @@
+{
+  "name": "Nova Auth",
+  "short_name": "Nova Auth",
+  "description": "Advanced Luau protection, licensing and secure script delivery.",
+  "start_url": "/novaauth",
+  "display": "standalone",
+  "background_color": "#171425",
+  "theme_color": "#7050e8",
+  "icons": [
+    { "src": "/public/novaauth/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/public/novaauth/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

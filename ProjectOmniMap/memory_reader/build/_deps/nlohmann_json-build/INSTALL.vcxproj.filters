@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="C:\Users\pc\ScriptHub2\ProjectOmniMap\memory_reader\build\CMakeFiles\8ff1f0132d6a4fffb718841aa6b07df4\INSTALL_force.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{F167AFA5-85A1-352F-A0C9-1ADDCC8AD52A}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>
