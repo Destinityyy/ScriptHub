@@ -52,3 +52,14 @@ test('unsupported VM statements fail closed instead of producing fake virtualiza
   const source = '--!nova-vm\nlocal function looped(x)\n while x>0 do x-=1 end\n return x\nend';
   await assert.rejects(() => protectLuau(source), /VM_UNSUPPORTED_STATEMENT/);
 });
+
+test('randomized arithmetic fuzz corpus stays semantically equivalent', { skip: !existsSync(luau) }, async () => {
+  let seed = 0x51a7c0de;
+  const next = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };
+  for (let index=0; index<40; index++) {
+    const a=next()%500,b=(next()%49)+1,c=(next()%25)+1;
+    const source=`local a=${a}\nlocal b=${b}\nlocal c=${c}\nprint((a+b)*c-b)`;
+    const protectedBuild=await protectLuau(source,{maxPasses:30});
+    assert.equal(execute(protectedBuild.source),execute(source),`fuzz case ${index}`);
+  }
+});
