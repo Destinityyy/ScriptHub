@@ -9,6 +9,10 @@
         {
           "key": "Content-Type",
           "value": "text/html; charset=utf-8"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'"
         }
       ]
     }
@@ -16,7 +20,7 @@
   "rewrites": [
     {
       "source": "/reward/:path*",
-      "destination": "/api/reward/:path*"
+      "destination": "https://jpyqxpvdssamiizfxmzn.supabase.co/functions/v1/nova-reward/:path*"
     },
     {
       "source": "/novaauth/loader/:path*",
