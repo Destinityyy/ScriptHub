@@ -1,6 +1,7 @@
 import { APP_BASE_PATH, appPath } from './config.js';
 import { getLimit, getPlanDefinition, PLAN_DEFINITIONS } from './entitlements.js';
-import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getScript, getWorkspaceStats, hasSupabaseConfig, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listScriptVersions, redeemPlanKey, resendVerification, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateScript, updateScriptKey } from './supabase.js';
+import { loaderUrl } from './config.js';
+import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getProjectAnalytics, getScript, getScriptDelivery, getWorkspaceStats, hasSupabaseConfig, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listScriptVersions, redeemPlanKey, resendVerification, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateScript, updateScriptDelivery, updateScriptKey } from './supabase.js';
 
 const paths = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -30,7 +31,7 @@ const paths = {
 const icon = (name, size = 18) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
 const app = document.querySelector('#nova-app');
 const publicRoutes = new Set(['sign-in', 'sign-up', 'forgot-password', 'reset-password', 'verify-email', 'oauth-callback', 'plans']);
-const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentKeys: [], createProjectOpen: false, generatedScriptKey: null };
+const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], createProjectOpen: false, generatedScriptKey: null };
 
 const escapeHtml = (value = '') => String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 const initials = (value = '') => String(value).trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'N';
@@ -97,13 +98,15 @@ async function hydrateProjectRoute() {
     state.currentScripts = scripts;
     state.currentKeys = keys;
     if (section === 'scripts' && scriptId && scriptId !== 'new') {
-      const [script, versions] = await Promise.all([getScript(scriptId), listScriptVersions(scriptId)]);
+      const [script, versions, delivery] = await Promise.all([getScript(scriptId), listScriptVersions(scriptId), getScriptDelivery(scriptId)]);
       if (state.route !== parts.join('/')) return;
       state.currentScript = script;
       state.currentVersions = versions;
+      state.currentDelivery = delivery;
     } else {
       state.currentScript = null;
       state.currentVersions = [];
+      state.currentDelivery = null;
     }
     render();
   } catch (error) {
@@ -117,6 +120,8 @@ async function hydrateProjectRoute() {
 }
 function projectStatus(project) { return project?.enabled ? '<span class="status enabled">Active</span>' : '<span class="status disabled">Disabled</span>'; }
 function emptyState(title, copy, route, label) { return `<article class="panel empty-state"><span class="admin-icon">${icon('folder',24)}</span><h2>${escapeHtml(title)}</h2><p>${escapeHtml(copy)}</p>${route ? `<button class="button primary" data-route="${route}">${icon('plus',15)} ${escapeHtml(label)}</button>` : ''}</article>`; }
+function deliveryPanel() { const delivery = state.currentDelivery; if (!delivery) return ''; const url = loaderUrl(delivery.loader_slug); const command = `loadstring(game:HttpGet("${url}?key=YOUR_KEY"))()`; return `<article class="panel delivery-panel"><div class="panel-heading"><div><p class="eyebrow">Live delivery</p><h2>Loader command</h2><p>Serves the latest enabled source version after key validation.</p></div><span class="status ${delivery.loader_enabled ? 'enabled' : 'disabled'}">${delivery.loader_enabled ? 'Online' : 'Paused'}</span></div><div class="loader-command"><code>${escapeHtml(command)}</code><button class="button secondary small" data-action="copy-loader" data-loader-command="${escapeHtml(command)}">${icon('copy',14)} Copy loader</button></div><p class="empty-copy">Give end users a script license key and replace <code>YOUR_KEY</code>. Keys are checked for scope, expiry, device, and execution limits.</p></article>`; }
+function injectDeliveryPanel() { if (!state.currentDelivery || !state.currentScript) return; const editor = document.querySelector('.editor-panel'); if (editor && !document.querySelector('.delivery-panel')) editor.insertAdjacentHTML('beforebegin', deliveryPanel()); }
 
 function projectsPage() {
   const limit = getLimit(state.entitlements || {}, 'projects');
@@ -210,6 +215,7 @@ function formMessage(form, message, type = 'error') { form.querySelector('.form-
 async function loadKeys() { if (!isAdmin()) return; try { state.planKeys = await listPlanKeys(); render(); } catch (error) { toast(error.message || 'Could not load activation keys.', 'error'); } }
 
 function bind() {
+  injectDeliveryPanel();
   document.querySelectorAll('[data-route]').forEach(el => el.addEventListener('click', event => { event.preventDefault(); navigate(el.dataset.route); }));
   document.querySelector('[data-action="toggle-nav"]')?.addEventListener('click', () => { state.mobileNav = !state.mobileNav; render(); });
   document.querySelector('[data-action="account-menu"]')?.addEventListener('click', () => { state.accountOpen = !state.accountOpen; render(); });
@@ -244,6 +250,7 @@ function bind() {
   document.querySelector('#generate-script-key-form')?.addEventListener('submit', async event => { event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); const button = form.querySelector('button[type="submit"]'); const duration = data.get('duration') === 'custom' ? Number(data.get('customDays')) * 86400 : data.get('duration') ? Number(data.get('duration')) : null; button.disabled = true; try { const key = await generateScriptKey(state.currentProject.id, { scriptIds: data.getAll('scriptIds'), durationSeconds: duration, maxDevices: data.get('maxDevices') ? Number(data.get('maxDevices')) : null, maxExecutions: data.get('maxExecutions') ? Number(data.get('maxExecutions')) : null, discordId: String(data.get('discordId')).trim(), note: String(data.get('note')).trim() }); state.generatedScriptKey = key.script_key; toast('Script license key generated. Copy it now.'); await hydrateProjectRoute(); } catch (error) { formMessage(form, error.message === 'SCRIPT_KEY_LIMIT_REACHED' ? 'Script key limit reached for this plan.' : error.message || 'Could not generate script key.'); button.disabled = false; } });
   document.querySelector('select[name="duration"]')?.addEventListener('change', event => { document.querySelector('.custom-duration').hidden = event.currentTarget.value !== 'custom'; });
   document.querySelector('[data-action="copy-generated-script-key"]')?.addEventListener('click', async () => { await navigator.clipboard.writeText(state.generatedScriptKey); toast('Script key copied.'); });
+  document.querySelector('[data-action="copy-loader"]')?.addEventListener('click', async event => { await navigator.clipboard.writeText(event.currentTarget.dataset.loaderCommand); toast('Loader command copied.'); });
   document.querySelectorAll('[data-key-action]').forEach(button => button.addEventListener('click', async () => { const action = button.dataset.keyAction; if (action === 'REVOKE' && !confirm('Revoke this script key permanently?')) return; if (action === 'DELETE' && !confirm('Delete this script key? This cannot be undone.')) return; let expiresAt = null; if (action === 'EXTEND') { const days = Number(prompt('New total expiry in days from now (1–36500):', '30')); if (!Number.isInteger(days) || days < 1 || days > 36500) return toast('Enter a whole number between 1 and 36500.', 'error'); expiresAt = new Date(Date.now() + days * 86400000).toISOString(); } button.disabled = true; try { await updateScriptKey(button.dataset.keyId, action, expiresAt); toast(action === 'EXTEND' ? 'Key expiry updated.' : `Key ${action.toLowerCase()}d.`); await hydrateProjectRoute(); } catch (error) { toast(error.message || 'Could not update key.', 'error'); button.disabled = false; } }));
   document.querySelector('[data-action="reload-keys"]')?.addEventListener('click', loadKeys);
 }

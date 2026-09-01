@@ -117,6 +117,9 @@ export async function listScriptVersions(scriptId) { return (await rpc('nova_lis
 export async function listProjectScriptKeys(projectId) { return (await rpc('nova_list_project_script_keys', { p_project_id: projectId })) || []; }
 export async function generateScriptKey(projectId, input) { return row(await rpc('nova_generate_script_key', { p_project_id: projectId, p_script_ids: input.scriptIds || [], p_duration_seconds: input.durationSeconds, p_max_devices: input.maxDevices, p_max_executions: input.maxExecutions, p_discord_id: input.discordId || null, p_note: input.note || '' })); }
 export async function updateScriptKey(keyId, action, expiresAt = null) { return row(await rpc('nova_update_script_key', { p_key_id: keyId, p_action: action, p_expires_at: expiresAt })); }
+export async function getScriptDelivery(scriptId) { return row(await rpc('nova_get_script_delivery', { p_script_id: scriptId })); }
+export async function updateScriptDelivery(scriptId, enabled, requireKey) { return row(await rpc('nova_update_script_delivery', { p_script_id: scriptId, p_enabled: enabled, p_require_key: requireKey })); }
+export async function getProjectAnalytics(projectId) { return (await rpc('nova_get_project_analytics', { p_project_id: projectId })) || []; }
 
 export async function sourceOperation(input) {
   const { data, error } = await supabase.functions.invoke('nova-source', { body: input });
