@@ -34,10 +34,11 @@ export default {
     if (req.method !== "GET") return errorResponse(new Error("METHOD_NOT_ALLOWED"), 405);
     try {
       const url = new URL(req.url);
-      const match = url.pathname.match(/\/([^/]+?)(?:\.lua)?$/);
-      if (!match) throw new Error("LOADER_NOT_FOUND");
-      const slug = decodeURIComponent(match[1]);
-      const key = url.searchParams.get("key") || req.headers.get("x-nova-key");
+      const pathParts = url.pathname.split("/").filter(Boolean).slice(-2).map(decodeURIComponent);
+      if (!pathParts.length) throw new Error("LOADER_NOT_FOUND");
+      const slug = pathParts[0].replace(/\.lua$/, "");
+      const keyFromPath = pathParts.length > 1 && pathParts[1] ? pathParts[1].replace(/\.lua$/, "") : null;
+      const key = keyFromPath || url.searchParams.get("key") || req.headers.get("x-nova-key");
       const discordId = url.searchParams.get("discord_id") || req.headers.get("x-discord-id");
       const deviceId = url.searchParams.get("device_id") || req.headers.get("x-device-id");
       const { data, error } = await ctx.supabaseAdmin.rpc("nova_validate_loader_request", { p_loader_slug: slug, p_key: key, p_discord_id: discordId, p_device_id: deviceId });
