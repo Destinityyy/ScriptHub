@@ -45,15 +45,31 @@ function navigate(route, replace = false) { const clean = String(route || 'dashb
 function toast(message, type = 'success') { document.querySelector('.toast')?.remove(); const el = document.createElement('div'); el.className = `toast ${type}`; el.innerHTML = `${icon(type === 'error' ? 'alert' : 'check', 16)}<span>${escapeHtml(message)}</span>`; document.body.append(el); setTimeout(() => el.remove(), 3400); }
 const notice = (message, type = 'error') => `<div class="form-notice ${type}">${icon(type === 'error' ? 'alert' : 'check', 16)}<span>${escapeHtml(message)}</span></div>`;
 
-async function refreshIdentity() {
+async function refreshIdentity(sessionOverride) {
   state.databaseError = null;
   if (!hasSupabaseConfig) { state.session = null; state.profile = null; state.entitlements = null; state.ready = true; return; }
-  const { data: { session } } = await supabase.auth.getSession();
-  state.session = session;
-  if (!session) { state.profile = null; state.entitlements = null; state.ready = true; return; }
-  try { state.profile = await getNovaProfile(); state.entitlements = await getNovaEntitlements(); applyTheme(state.profile.theme_preference); state.redemptions = await listMyRedemptions(); }
-  catch (error) { state.databaseError = error.message || 'Nova Auth database setup is incomplete.'; state.profile = null; state.entitlements = null; }
-  state.ready = true;
+  try {
+    let session = sessionOverride;
+    if (session === undefined) {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      session = data.session;
+    }
+    state.session = session || null;
+    if (!state.session) { state.profile = null; state.entitlements = null; state.redemptions = []; return; }
+    state.profile = await getNovaProfile();
+    state.entitlements = await getNovaEntitlements();
+    state.redemptions = await listMyRedemptions();
+    applyTheme(state.profile.theme_preference);
+  } catch (error) {
+    state.session = null;
+    state.profile = null;
+    state.entitlements = null;
+    state.redemptions = [];
+    state.databaseError = error.message || 'Nova Auth could not load this account.';
+  } finally {
+    state.ready = true;
+  }
 }
 
 function brand() { return `<a class="brand" href="${appPath('dashboard')}" data-route="dashboard"><img src="/public/novaauth/icon.svg" alt=""/><span>Nova <em>Auth</em></span></a>`; }
@@ -107,5 +123,29 @@ function bind() {
 
 window.addEventListener('popstate', () => { state.route = currentRoute(); render(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (document.documentElement.dataset.theme === 'system') applyTheme('SYSTEM'); });
-async function initialize() { state.route = currentRoute(); render(); if (hasSupabaseConfig) supabase.auth.onAuthStateChange(async event => { if (event === 'SIGNED_OUT') { state.session = null; state.profile = null; state.entitlements = null; if (isPrivate()) navigate('sign-in', true); return; } await refreshIdentity(); if (state.route === 'oauth-callback') navigate('dashboard', true); else render(); }); await refreshIdentity(); if (state.route === 'oauth-callback' && state.session) navigate('dashboard', true); else render(); }
+async function handleAuthChange(event, session) {
+  if (event === 'SIGNED_OUT') {
+    state.session = null;
+    state.profile = null;
+    state.entitlements = null;
+    state.redemptions = [];
+    state.ready = true;
+    if (isPrivate()) navigate('sign-in', true); else render();
+    return;
+  }
+  await refreshIdentity(session);
+  if (state.route === 'oauth-callback' && state.session) navigate('dashboard', true); else render();
+}
+
+async function initialize() {
+  state.route = currentRoute();
+  render();
+  if (hasSupabaseConfig) {
+    supabase.auth.onAuthStateChange((event, session) => {
+      window.setTimeout(() => { void handleAuthChange(event, session); }, 0);
+    });
+  }
+  await refreshIdentity();
+  if (state.route === 'oauth-callback' && state.session) navigate('dashboard', true); else render();
+}
 initialize();
