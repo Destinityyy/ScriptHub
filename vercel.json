@@ -11,7 +11,11 @@
       "destination": "/novaauth/index.html"
     },
     {
-      "source": "/(.*)",
+      "source": "/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/:path((?!.*\\.(?:js|mjs|cjs|css|map|json|png|jpg|jpeg|gif|webp|avif|svg|ico|woff|woff2|ttf|eot|webmanifest|xml|txt)$).*)",
       "destination": "/index.html"
     }
   ]
