@@ -1,31 +1,47 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "@supabase/server";
 
-const BUCKET = "nova-script-source";
+const BUILD_BUCKET = "nova-protected-builds";
+const PUBLIC_LOADER_ORIGIN = "https://scripthub.online/novaauth/loader";
 const encoder = new TextEncoder();
 
 function response(body: string, status = 200, contentType = "text/plain; charset=utf-8") {
   return new Response(body, { status, headers: { "Content-Type": contentType, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
 }
 function errorResponse(error: unknown, status = 400) {
-  const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
-  return response(JSON.stringify({ error: message }), status, "application/json; charset=utf-8");
+  return response(JSON.stringify({ error: error instanceof Error ? error.message : "DELIVERY_FAILED" }), status, "application/json; charset=utf-8");
 }
-function decodeBase64(value: string) { const raw = atob(value); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
-function base64(value: Uint8Array) { let raw = ""; for (const byte of value) raw += String.fromCharCode(byte); return btoa(raw); }
-function masterKey() {
-  const raw = Deno.env.get("NOVA_SOURCE_ENCRYPTION_KEY");
-  if (!raw) throw new Error("SOURCE_STORAGE_NOT_CONFIGURED");
-  const key = decodeBase64(raw);
-  if (key.byteLength !== 32) throw new Error("SOURCE_STORAGE_NOT_CONFIGURED");
-  return key;
+function base64Url(bytes: Uint8Array) {
+  let raw = ""; for (const byte of bytes) raw += String.fromCharCode(byte);
+  return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
-async function cryptoKey(bytes: Uint8Array, usages: KeyUsage[]) { return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, usages); }
-async function decrypt(payload: Uint8Array, envelope: string) {
-  const metadata = JSON.parse(envelope);
-  if (metadata?.v !== 1 || payload.byteLength <= 12) throw new Error("SOURCE_STORAGE_CORRUPT");
-  const dataKey = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: decodeBase64(metadata.wrappingIv) }, await cryptoKey(masterKey(), ["decrypt"]), decodeBase64(metadata.wrappedKey)));
-  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, await cryptoKey(dataKey, ["decrypt"]), payload.slice(12)));
+function fromHex(value: string) {
+  if (!/^[0-9a-f]+$/i.test(value) || value.length % 2) throw new Error("INVALID_HEX");
+  return Uint8Array.from(value.match(/.{2}/g) || [], part => parseInt(part, 16));
+}
+function randomSecret() { return base64Url(crypto.getRandomValues(new Uint8Array(32))); }
+async function sha256Hex(value: string | Uint8Array) {
+  const bytes = typeof value === "string" ? encoder.encode(value) : value;
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+async function verifyManifest(hashHex: string, signatureHex: string) {
+  const secret = Deno.env.get("NOVA_BUILD_SIGNING_KEY");
+  if (!secret) throw new Error("BUILD_SIGNING_NOT_CONFIGURED");
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("HMAC", key, fromHex(signatureHex), fromHex(hashHex));
+}
+function luaBootstrap(url: string) {
+  return `local _u=${JSON.stringify(url)}\nlocal _r=game:HttpGet(_u)\nlocal _f,_e=loadstring(_r)\nif not _f then error(_e or \"Nova Auth delivery failed\") end\nreturn _f()`;
+}
+function routeParts(url: URL) {
+  const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const index = parts.lastIndexOf("nova-loader");
+  return index >= 0 ? parts.slice(index + 1) : parts;
+}
+async function rpcRow(client: any, name: string, params: Record<string, unknown>) {
+  const { data, error } = await client.rpc(name, params);
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? data[0] : data;
 }
 
 export default {
@@ -34,24 +50,45 @@ export default {
     if (req.method !== "GET") return errorResponse(new Error("METHOD_NOT_ALLOWED"), 405);
     try {
       const url = new URL(req.url);
-      const pathParts = url.pathname.split("/").filter(Boolean).slice(-2).map(decodeURIComponent);
-      if (!pathParts.length) throw new Error("LOADER_NOT_FOUND");
-      const slug = pathParts[0].replace(/\.lua$/, "");
-      const keyFromPath = pathParts.length > 1 && pathParts[1] ? pathParts[1].replace(/\.lua$/, "") : null;
-      const key = keyFromPath || url.searchParams.get("key") || req.headers.get("x-nova-key");
-      const discordId = url.searchParams.get("discord_id") || req.headers.get("x-discord-id");
-      const deviceId = url.searchParams.get("device_id") || req.headers.get("x-device-id");
-      const { data, error } = await ctx.supabaseAdmin.rpc("nova_validate_loader_request", { p_loader_slug: slug, p_key: key, p_discord_id: discordId, p_device_id: deviceId });
-      if (error) throw new Error(error.message);
-      const version = Array.isArray(data) ? data[0] : data;
-      if (!version) throw new Error("SOURCE_VERSION_NOT_FOUND");
-      const { data: encrypted, error: storageError } = await ctx.supabaseAdmin.storage.from(BUCKET).download(version.storage_path);
-      if (storageError || !encrypted) throw new Error(storageError?.message || "SOURCE_STORAGE_NOT_FOUND");
-      const source = await decrypt(new Uint8Array(await encrypted.arrayBuffer()), version.encrypted_storage_key);
-      return response(new TextDecoder().decode(source));
+      const parts = routeParts(url);
+
+      if (parts[0] === "session") {
+        if (parts.length !== 3) throw new Error("CHALLENGE_INVALID_OR_EXPIRED");
+        const sessionToken = randomSecret();
+        const session = await rpcRow(ctx.supabaseAdmin, "nova_exchange_loader_challenge", {
+          p_challenge_id: parts[1], p_challenge_secret: parts[2], p_session_token_hash_hex: await sha256Hex(sessionToken),
+        });
+        return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`));
+      }
+
+      if (parts[0] === "payload") {
+        if (parts.length !== 3) throw new Error("SESSION_INVALID_OR_REPLAYED");
+        const authorization = await rpcRow(ctx.supabaseAdmin, "nova_consume_execution_session", { p_session_id: parts[1], p_session_token: parts[2] });
+        const { data: artifact, error: storageError } = await ctx.supabaseAdmin.storage.from(BUILD_BUCKET).download(authorization.artifact_storage_path);
+        if (storageError || !artifact) throw new Error(storageError?.message || "BUILD_ARTIFACT_NOT_FOUND");
+        const bytes = new Uint8Array(await artifact.arrayBuffer());
+        if (await sha256Hex(bytes) !== authorization.artifact_hash_hex) throw new Error("BUILD_INTEGRITY_FAILED");
+        if (!await verifyManifest(authorization.manifest_hash_hex, authorization.manifest_signature_hex)) throw new Error("BUILD_MANIFEST_INVALID");
+        return response(new TextDecoder().decode(bytes));
+      }
+
+      if (parts.length < 2) throw new Error("KEY_REQUIRED");
+      const slug = parts[0].replace(/\.lua$/, "");
+      const key = parts[1].replace(/\.lua$/, "");
+      const challengeSecret = randomSecret();
+      const gameIdRaw = url.searchParams.get("game_id") || req.headers.get("x-game-id");
+      const gameId = gameIdRaw && /^\d+$/.test(gameIdRaw) ? Number(gameIdRaw) : null;
+      const challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_loader_challenge", {
+        p_loader_slug: slug,
+        p_key: key,
+        p_device_id: url.searchParams.get("device_id") || req.headers.get("x-device-id"),
+        p_game_id: gameId,
+        p_secret_hash_hex: await sha256Hex(challengeSecret),
+      });
+      return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/session/${challenge.challenge_id}/${challengeSecret}`));
     } catch (error) {
       const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
-      const status = message === "LOADER_NOT_FOUND" || message === "SOURCE_VERSION_NOT_FOUND" ? 404 : message === "KEY_REQUIRED" || message.includes("KEY") || message.includes("DEVICE") || message.includes("EXECUTION") ? 403 : 400;
+      const status = message.includes("NOT_FOUND") ? 404 : message.includes("KEY") || message.includes("DEVICE") || message.includes("GAME") || message.includes("SESSION") || message.includes("CHALLENGE") || message.includes("AUTHORIZED") ? 403 : 400;
       return errorResponse(error, status);
     }
   }),
