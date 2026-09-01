@@ -97,6 +97,7 @@ async function hydrateProjectRoute() {
     state.currentProject = project;
     state.currentScripts = scripts;
     state.currentKeys = keys;
+    state.currentAnalytics = await getProjectAnalytics(projectId);
     if (section === 'scripts' && scriptId && scriptId !== 'new') {
       const [script, versions, delivery] = await Promise.all([getScript(scriptId), listScriptVersions(scriptId), getScriptDelivery(scriptId)]);
       if (state.route !== parts.join('/')) return;
@@ -107,6 +108,7 @@ async function hydrateProjectRoute() {
       state.currentScript = null;
       state.currentVersions = [];
       state.currentDelivery = null;
+      state.currentAnalytics = [];
     }
     render();
   } catch (error) {
@@ -114,6 +116,7 @@ async function hydrateProjectRoute() {
     state.currentScripts = [];
     state.currentScript = null;
     state.currentVersions = [];
+    state.currentAnalytics = [];
     toast(error.message || 'That project is unavailable.', 'error');
     if (state.route === parts.join('/')) navigate('projects', true);
   }
@@ -122,6 +125,8 @@ function projectStatus(project) { return project?.enabled ? '<span class="status
 function emptyState(title, copy, route, label) { return `<article class="panel empty-state"><span class="admin-icon">${icon('folder',24)}</span><h2>${escapeHtml(title)}</h2><p>${escapeHtml(copy)}</p>${route ? `<button class="button primary" data-route="${route}">${icon('plus',15)} ${escapeHtml(label)}</button>` : ''}</article>`; }
 function deliveryPanel() { const delivery = state.currentDelivery; if (!delivery) return ''; const url = loaderUrl(delivery.loader_slug); const command = `loadstring(game:HttpGet("${url}?key=YOUR_KEY"))()`; return `<article class="panel delivery-panel"><div class="panel-heading"><div><p class="eyebrow">Live delivery</p><h2>Loader command</h2><p>Serves the latest enabled source version after key validation.</p></div><span class="status ${delivery.loader_enabled ? 'enabled' : 'disabled'}">${delivery.loader_enabled ? 'Online' : 'Paused'}</span></div><div class="loader-command"><code>${escapeHtml(command)}</code><button class="button secondary small" data-action="copy-loader" data-loader-command="${escapeHtml(command)}">${icon('copy',14)} Copy loader</button></div><p class="empty-copy">Give end users a script license key and replace <code>YOUR_KEY</code>. Keys are checked for scope, expiry, device, and execution limits.</p></article>`; }
 function injectDeliveryPanel() { if (!state.currentDelivery || !state.currentScript) return; const editor = document.querySelector('.editor-panel'); if (editor && !document.querySelector('.delivery-panel')) editor.insertAdjacentHTML('beforebegin', deliveryPanel()); }
+function analyticsPanel() { const rows = state.currentAnalytics || []; if (!rows.length) return ''; const requests = rows.reduce((sum, row) => sum + Number(row.requests || 0), 0); const successes = rows.reduce((sum, row) => sum + Number(row.successes || 0), 0); return `<article class="panel analytics-panel"><div class="panel-heading"><div><p class="eyebrow">Delivery analytics</p><h2>Loader activity</h2><p>Requests from the last 14 days.</p></div><span class="plan-badge">${successes} successful</span></div><div class="stat-grid"><article class="stat-card"><span>Requests</span><strong>${requests}</strong></article><article class="stat-card"><span>Successful</span><strong>${successes}</strong></article><article class="stat-card"><span>Failed</span><strong>${Math.max(0, requests - successes)}</strong></article></div><div class="analytics-bars">${rows.map(row => `<div title="${escapeHtml(row.period_date)}: ${row.requests} requests"><span style="height:${Math.max(4, Math.min(100, Number(row.requests || 0) * 10))}%"></span><small>${new Date(row.period_date).toLocaleDateString(undefined,{month:'numeric',day:'numeric'})}</small></div>`).join('')}</div></article>`; }
+function injectProjectPanels() { if (!state.currentProject || !state.currentAnalytics.length || document.querySelector('.analytics-panel')) return; document.querySelector('.page')?.insertAdjacentHTML('beforeend', analyticsPanel()); }
 
 function projectsPage() {
   const limit = getLimit(state.entitlements || {}, 'projects');
@@ -216,6 +221,7 @@ async function loadKeys() { if (!isAdmin()) return; try { state.planKeys = await
 
 function bind() {
   injectDeliveryPanel();
+  injectProjectPanels();
   document.querySelectorAll('[data-route]').forEach(el => el.addEventListener('click', event => { event.preventDefault(); navigate(el.dataset.route); }));
   document.querySelector('[data-action="toggle-nav"]')?.addEventListener('click', () => { state.mobileNav = !state.mobileNav; render(); });
   document.querySelector('[data-action="account-menu"]')?.addEventListener('click', () => { state.accountOpen = !state.accountOpen; render(); });
