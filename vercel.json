@@ -16,7 +16,7 @@
   "rewrites": [
     {
       "source": "/reward/:path*",
-      "destination": "https://jpyqxpvdssamiizfxmzn.supabase.co/functions/v1/nova-reward/:path*"
+      "destination": "/api/reward/:path*"
     },
     {
       "source": "/novaauth/loader/:path*",
