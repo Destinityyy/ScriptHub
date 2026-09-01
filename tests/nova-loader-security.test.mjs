@@ -37,6 +37,8 @@ test('artifact and signed manifest integrity are both verified', () => {
   assert.match(loader, /verifyManifest/);
   assert.match(loader, /HMAC/);
   assert.match(loader, /BUILD_MANIFEST_INVALID/);
+  assert.match(loader, /BUILD_FORMAT_UNSUPPORTED/);
+  assert.match(loader, /\[1, 2\]\.includes\(Number\(authorization\.format_version\)\)/);
 });
 
 test('build signing secret is environment-only and no fallback secret exists', () => {

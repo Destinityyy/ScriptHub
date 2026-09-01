@@ -76,6 +76,9 @@ export default {
       if (parts[0] === "payload") {
         if (parts.length !== 3) throw new Error("SESSION_INVALID_OR_REPLAYED");
         const authorization = await rpcRow(ctx.supabaseAdmin, "nova_consume_execution_session", { p_session_id: parts[1], p_session_token: parts[2] });
+        // Keep old immutable v1 builds executable during rotation, while
+        // refusing unknown future formats until this runtime supports them.
+        if (![1, 2].includes(Number(authorization.format_version))) throw new Error("BUILD_FORMAT_UNSUPPORTED");
         const { data: artifact, error: storageError } = await ctx.supabaseAdmin.storage.from(BUILD_BUCKET).download(authorization.artifact_storage_path);
         if (storageError || !artifact) throw new Error(storageError?.message || "BUILD_ARTIFACT_NOT_FOUND");
         const bytes = new Uint8Array(await artifact.arrayBuffer());

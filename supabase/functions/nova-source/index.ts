@@ -103,7 +103,7 @@ async function createProtectedBuild(ctx: any, scriptId: string, versionId: strin
   const { error: uploadError } = await ctx.supabaseAdmin.storage.from(BUILD_BUCKET).upload(storagePath, new Blob([artifact], { type: "text/plain; charset=utf-8" }), { contentType: "text/plain; charset=utf-8", upsert: false });
   if (uploadError) throw new Error(uploadError.message);
   try {
-    const build = await getRpcRow(ctx.supabaseAdmin, "nova_service_record_protected_build", { p_actor_id: actorId, p_script_id: scriptId, p_source_version_id: versionId, p_artifact_storage_path: storagePath, p_artifact_hash_hex: artifactHash, p_artifact_size: artifact.byteLength, p_manifest: manifest, p_manifest_hash_hex: manifestHash, p_manifest_signature_hex: manifestSignature, p_format_version: 1 });
+    const build = await getRpcRow(ctx.supabaseAdmin, "nova_service_record_protected_build", { p_actor_id: actorId, p_script_id: scriptId, p_source_version_id: versionId, p_artifact_storage_path: storagePath, p_artifact_hash_hex: artifactHash, p_artifact_size: artifact.byteLength, p_manifest: manifest, p_manifest_hash_hex: manifestHash, p_manifest_signature_hex: manifestSignature, p_format_version: result.manifest.formatVersion });
     if (publish) {
       const published = await getRpcRow(ctx.supabase, "nova_publish_build", { p_build_id: build.id });
       return { ...build, ...published, manifest };

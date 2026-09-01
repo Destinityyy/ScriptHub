@@ -48,6 +48,16 @@ test('hybrid pipeline leaves native code callable while preserving behavior', { 
   }
 });
 
+test('verifier-safe local functions are automatically selected for VM protection', { skip: !existsSync(luau) }, async () => {
+  const source = 'local function ordinaryUpload(a,b)\n local result=a+b\n return result*5\nend\nprint(ordinaryUpload(2,6))';
+  const build = await protectLuau(source);
+  assert.equal(build.manifest.vmRegions, 1);
+  assert.deepEqual(build.manifest.virtualizedFunctions, ['ordinaryUpload']);
+  assert.match(build.source, /--!nova-generated-region/);
+  assert.doesNotMatch(build.source, /local result\s*=\s*a\s*\+\s*b/);
+  assert.equal(execute(build.source), execute(source));
+});
+
 test('unsupported VM statements fail closed instead of producing fake virtualization', async () => {
   const source = '--!nova-vm\nlocal function looped(x)\n while x>0 do x-=1 end\n return x\nend';
   await assert.rejects(() => protectLuau(source), /VM_UNSUPPORTED_STATEMENT/);
@@ -62,4 +72,43 @@ test('randomized arithmetic fuzz corpus stays semantically equivalent', { skip: 
     const protectedBuild=await protectLuau(source,{maxPasses:30});
     assert.equal(execute(protectedBuild.source),execute(source),`fuzz case ${index}`);
   }
+});
+
+test('fixed build seeds are reproducible without exposing the seed or plaintext VM constants', { skip: !existsSync(luau) }, async () => {
+  const seed = new Uint8Array(32).fill(0x67);
+  const source = '--!nova-vm\nlocal function protectedValue(token, x)\n local hidden="ultra-secret-license-value"\n local amount=13371337\n return hidden..token..(amount+x)\nend\nprint(protectedValue("ok",2))';
+  const first = await protectLuau(source, { seed });
+  const second = await protectLuau(source, { seed });
+  assert.equal(first.source, second.source);
+  assert.equal(first.manifest.seedCommitment, second.manifest.seedCommitment);
+  assert.notEqual(first.manifest.seedCommitment, Buffer.from(seed).toString('hex'));
+  assert.doesNotMatch(first.source, /ultra-secret-license-value|13371337/);
+  assert.equal(execute(first.source), execute(source));
+});
+
+test('identical source produces diverse build formats and artifacts', async () => {
+  const source = '--!nova-vm\nlocal function calculate(x,y)\n local total=x+y\n total=total*3\n return total\nend\nreturn calculate(4,5)';
+  const builds = await Promise.all(Array.from({ length: 10 }, () => protectLuau(source)));
+  assert.equal(new Set(builds.map(build => build.manifest.outputHash)).size, builds.length);
+  assert.ok(new Set(builds.map(build => build.manifest.regionConfigurations[0].instructionLayout)).size > 1);
+  assert.ok(new Set(builds.map(build => build.manifest.regionConfigurations[0].dispatcherTemplate)).size > 1);
+  assert.ok(builds.every(build => build.manifest.pipeline === 'nova-luau-2' && build.manifest.formatVersion === 2));
+});
+
+test('multiple annotated regions use independently generated VM configurations', { skip: !existsSync(luau) }, async () => {
+  const source = '--!nova-vm\nlocal function left(x)\n local value=x+7\n return value*2\nend\n--!nova-vm\nlocal function right(y)\n local value=y-3\n value=value*4\n return value\nend\nprint(left(5),right(9))';
+  const expected = execute(source);
+  for (let index = 0; index < 8; index++) {
+    const build = await protectLuau(source);
+    assert.equal(build.manifest.vmRegions, 2);
+    assert.equal(build.manifest.regionConfigurations.length, 2);
+    assert.equal(execute(build.source), expected);
+  }
+});
+
+test('protection remains within configured size and time limits', async () => {
+  const source = '--!nova-vm\nlocal function compact(a,b)\n local c=a+b\n return c*9\nend\nreturn compact(2,4)';
+  const build = await protectLuau(source);
+  assert.ok(build.source.length < source.length * 250);
+  assert.ok(build.manifest.elapsedMs < 12_000);
 });
