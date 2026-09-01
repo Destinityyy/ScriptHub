@@ -9,7 +9,8 @@ function response(body: string, status = 200, contentType = "text/plain; charset
   return new Response(body, { status, headers: { "Content-Type": contentType, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
 }
 function errorResponse(error: unknown, status = 400) {
-  return response(JSON.stringify({ error: error instanceof Error ? error.message : "DELIVERY_FAILED" }), status, "application/json; charset=utf-8");
+  const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
+  return response(`print(${JSON.stringify(`[FlowAuth]: ${message}`)})\nerror(${JSON.stringify(message)})`, status);
 }
 function base64Url(bytes: Uint8Array) {
   let raw = ""; for (const byte of bytes) raw += String.fromCharCode(byte);
@@ -30,8 +31,11 @@ async function verifyManifest(hashHex: string, signatureHex: string) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   return crypto.subtle.verify("HMAC", key, fromHex(signatureHex), fromHex(hashHex));
 }
-function luaBootstrap(url: string) {
-  return `local _u=${JSON.stringify(url)}\nlocal _r=game:HttpGet(_u)\nlocal _f,_e=loadstring(_r)\nif not _f then error(_e or \"Nova Auth delivery failed\") end\nreturn _f()`;
+function luaBootstrap(url: string, authenticated = false) {
+  const phase = authenticated
+    ? `local _started=os.clock()\nprint(\"[FlowAuth]: [3/3] Successfully authenticated!\")`
+    : `local _started=os.clock()\nprint(\"[FlowAuth]: [1/3] Preparing runtime...\")\nprint(\"[FlowAuth]: [2/3] Connecting to server...\")`;
+  return `${phase}\nlocal _u=${JSON.stringify(url)}\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print(\"[FlowAuth]: Connection failed: \"..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print(\"[FlowAuth]: Authentication failed: \"..tostring(_r)) error(_e or \"Nova Auth delivery failed\") end\n${authenticated ? `print(string.format(\"[FlowAuth]: Authenticated in %.3fs\",os.clock()-_started))` : ""}\nreturn _f()`;
 }
 function routeParts(url: URL) {
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -58,7 +62,7 @@ export default {
         const session = await rpcRow(ctx.supabaseAdmin, "nova_exchange_loader_challenge", {
           p_challenge_id: parts[1], p_challenge_secret: parts[2], p_session_token_hash_hex: await sha256Hex(sessionToken),
         });
-        return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`));
+        return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`, true));
       }
 
       if (parts[0] === "payload") {
