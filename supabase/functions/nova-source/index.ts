@@ -82,7 +82,7 @@ export default {
       const body = await req.json();
       const action = String(body?.action || "");
       if (action === "create-script") {
-        const script = await getRpcRow(ctx.supabase, "nova_create_script", { p_project_id: body.projectId, p_name: body.name, p_description: body.description || "", p_protection_profile: body.protectionProfile || "LIGHT", p_licensing_mode: body.licensingMode || "KEY_REQUIRED" });
+        const script = await getRpcRow(ctx.supabase, "nova_create_script", { p_project_id: body.projectId, p_name: body.name, p_description: body.description || "", p_protection_profile: "MAXIMUM", p_licensing_mode: body.licensingMode || "KEY_REQUIRED" });
         try { return json({ script, version: await storeVersion(ctx, script.id, sourceBytes(body.source)) }, 201); }
         catch (error) { await ctx.supabase.rpc("nova_delete_script", { p_script_id: script.id }); throw error; }
       }

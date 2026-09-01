@@ -120,7 +120,16 @@ export async function updateScriptKey(keyId, action, expiresAt = null) { return 
 
 export async function sourceOperation(input) {
   const { data, error } = await supabase.functions.invoke('nova-source', { body: input });
-  if (error) throw error;
+  if (error) {
+    let message = error.message || 'Source operation failed.';
+    try {
+      const response = error.context?.clone ? error.context.clone() : error.context;
+      const body = response ? await response.json() : null;
+      if (body?.error) message = body.error;
+      if (body?.code) message = `${message} (${body.code})`;
+    } catch {}
+    throw new Error(message);
+  }
   if (data?.error) throw new Error(data.error);
   return data;
 }
