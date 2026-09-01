@@ -1,7 +1,7 @@
 import { APP_BASE_PATH, appPath } from './config.js';
 import { getLimit, getPlanDefinition, PLAN_DEFINITIONS } from './entitlements.js';
 import { loaderUrl } from './config.js';
-import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getProjectAnalytics, getScript, getScriptDelivery, getWorkspaceStats, hasSupabaseConfig, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listScriptVersions, redeemPlanKey, resendVerification, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateScript, updateScriptDelivery, updateScriptKey } from './supabase.js';
+import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getProjectAnalytics, getScript, getScriptDelivery, getWorkspaceStats, hasSupabaseConfig, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listScriptBuilds, listScriptVersions, publishBuild, redeemPlanKey, resendVerification, revokeBuild, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateScript, updateScriptDelivery, updateScriptKey } from './supabase.js';
 
 const paths = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -31,7 +31,7 @@ const paths = {
 const icon = (name, size = 18) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
 const app = document.querySelector('#nova-app');
 const publicRoutes = new Set(['sign-in', 'sign-up', 'forgot-password', 'reset-password', 'verify-email', 'oauth-callback', 'plans']);
-const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], createProjectOpen: false, generatedScriptKey: null };
+const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentBuilds: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], createProjectOpen: false, generatedScriptKey: null };
 
 const escapeHtml = (value = '') => String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 const initials = (value = '') => String(value).trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'N';
@@ -99,14 +99,16 @@ async function hydrateProjectRoute() {
     state.currentKeys = keys;
     state.currentAnalytics = await getProjectAnalytics(projectId);
     if (section === 'scripts' && scriptId && scriptId !== 'new') {
-      const [script, versions, delivery] = await Promise.all([getScript(scriptId), listScriptVersions(scriptId), getScriptDelivery(scriptId)]);
+      const [script, versions, delivery, builds] = await Promise.all([getScript(scriptId), listScriptVersions(scriptId), getScriptDelivery(scriptId), listScriptBuilds(scriptId)]);
       if (state.route !== parts.join('/')) return;
       state.currentScript = script;
       state.currentVersions = versions;
       state.currentDelivery = delivery;
+      state.currentBuilds = builds;
     } else {
       state.currentScript = null;
       state.currentVersions = [];
+      state.currentBuilds = [];
       state.currentDelivery = null;
       state.currentAnalytics = [];
     }
@@ -116,6 +118,7 @@ async function hydrateProjectRoute() {
     state.currentScripts = [];
     state.currentScript = null;
     state.currentVersions = [];
+    state.currentBuilds = [];
     state.currentAnalytics = [];
     toast(error.message || 'That project is unavailable.', 'error');
     if (state.route === parts.join('/')) navigate('projects', true);
@@ -123,8 +126,25 @@ async function hydrateProjectRoute() {
 }
 function projectStatus(project) { return project?.enabled ? '<span class="status enabled">Active</span>' : '<span class="status disabled">Disabled</span>'; }
 function emptyState(title, copy, route, label) { return `<article class="panel empty-state"><span class="admin-icon">${icon('folder',24)}</span><h2>${escapeHtml(title)}</h2><p>${escapeHtml(copy)}</p>${route ? `<button class="button primary" data-route="${route}">${icon('plus',15)} ${escapeHtml(label)}</button>` : ''}</article>`; }
-function deliveryPanel() { const delivery = state.currentDelivery; if (!delivery) return ''; const url = loaderUrl(delivery.loader_slug); const command = `script_key = "keyhere"\nloadstring(game:HttpGet("${url}/" .. script_key))()`; return `<article class="panel delivery-panel"><div class="panel-heading"><div><p class="eyebrow">Live delivery</p><h2>Loader command</h2><p>Serves the latest enabled source version after key validation.</p></div><span class="status ${delivery.loader_enabled ? 'enabled' : 'disabled'}">${delivery.loader_enabled ? 'Online' : 'Paused'}</span></div><div class="loader-command"><code>${escapeHtml(command)}</code><button class="button secondary small" data-action="copy-loader" data-loader-command="${escapeHtml(command)}">${icon('copy',14)} Copy loader</button></div><p class="empty-copy">Replace <code>keyhere</code> with the user’s script license key. Keys are checked for scope, expiry, device, and execution limits.</p></article>`; }
-function injectDeliveryPanel() { if (!state.currentDelivery || !state.currentScript) return; const editor = document.querySelector('.editor-panel'); if (editor && !document.querySelector('.delivery-panel')) editor.insertAdjacentHTML('beforebegin', deliveryPanel()); }
+function deliveryPanel() {
+  const delivery = state.currentDelivery;
+  if (!delivery) return '';
+  const url = loaderUrl(delivery.loader_slug);
+  const requiresKey = delivery.licensing_mode === 'KEY_REQUIRED' || (delivery.licensing_mode === 'HYBRID' && delivery.loader_require_key);
+  const command = requiresKey
+    ? `script_key = "keyhere"\nloadstring(game:HttpGet("${url}/" .. script_key .. "?game_id=" .. tostring(game.GameId)))()`
+    : `loadstring(game:HttpGet("${url}?game_id=" .. tostring(game.GameId)))()`;
+  const online = delivery.loader_enabled && !delivery.delivery_killswitch && delivery.published_build_id;
+  const status = online ? 'Online' : delivery.delivery_killswitch ? 'Killed' : delivery.published_build_id ? 'Paused' : 'Awaiting build';
+  const games = (delivery.allowed_game_ids || []).join(', ');
+  return `<article class="panel delivery-panel"><div class="panel-heading"><div><p class="eyebrow">Secure delivery</p><h2>Loader command</h2><p>Issues a one-time challenge and short-lived build session. Raw source is never used as a loader fallback.</p></div><span class="status ${online ? 'enabled' : 'disabled'}">${status}</span></div><div class="loader-command"><code>${escapeHtml(command)}</code><button class="button secondary small" data-action="copy-loader" data-loader-command="${escapeHtml(command)}">${icon('copy',14)} Copy loader</button></div><p class="empty-copy">${requiresKey ? 'Set <code>script_key</code> to an active script license key. It is sent in the URL path, never as <code>?key=</code>.' : 'This licensing policy permits keyless sessions. Every request still requires a one-time server challenge.'}</p><form id="delivery-settings-form" class="stack-form delivery-settings"><div class="form-grid"><label><input name="enabled" type="checkbox" ${delivery.loader_enabled ? 'checked' : ''} /> Loader enabled</label><label><input name="killswitch" type="checkbox" ${delivery.delivery_killswitch ? 'checked' : ''} /> Emergency killswitch</label></div>${delivery.licensing_mode === 'HYBRID' ? `<label><input name="requireKey" type="checkbox" ${delivery.loader_require_key ? 'checked' : ''} /> Require keys for hybrid mode</label>` : ''}<label>Allowed Roblox universe IDs<input name="allowedGameIds" value="${escapeHtml(games)}" placeholder="Leave empty for any game, or enter IDs separated by commas" /></label><div><button class="button secondary small" type="submit">Save delivery policy</button></div></form></article>`;
+}
+function buildsPanel() {
+  const builds = state.currentBuilds || [];
+  const rows = builds.length ? `<div class="build-list">${builds.map(build => `<div class="build-row"><span class="build-number">B${build.build_number}</span><span><b>${escapeHtml(build.status)}</b><small>Format v${build.format_version} · ${Math.ceil(build.artifact_size / 1024)} KB · ${formatDate(build.created_at)}</small></span><div>${build.status !== 'PUBLISHED' && build.status !== 'REVOKED' ? `<button class="button small primary" data-build-action="PUBLISH" data-build-id="${escapeHtml(build.id)}">${build.status === 'SUPERSEDED' ? 'Rollback' : 'Publish'}</button>` : ''} ${build.status !== 'REVOKED' ? `<button class="button small secondary" data-build-action="REVOKE" data-build-id="${escapeHtml(build.id)}">Revoke</button>` : ''}</div></div>`).join('')}</div>` : `<div class="build-empty"><span class="admin-icon">${icon('shield',24)}</span><div><h3>No protected build published</h3><p>The loader is fail-closed. A source version will not be delivered until a genuine protected artifact has passed verification and been published.</p></div></div>`;
+  return `<article class="panel builds-panel" id="builds"><div class="panel-heading"><div><p class="eyebrow">Immutable releases</p><h2>Protected builds</h2><p>Publishing an older verified build performs a rollback without changing source history.</p></div><span class="plan-badge">${builds.length} build${builds.length === 1 ? '' : 's'}</span></div>${rows}</article>`;
+}
+function injectDeliveryPanel() { if (!state.currentDelivery || !state.currentScript) return; const editor = document.querySelector('.editor-panel'); if (editor && !document.querySelector('.delivery-panel')) editor.insertAdjacentHTML('beforebegin', `${deliveryPanel()}${buildsPanel()}`); }
 function analyticsPanel() { const rows = state.currentAnalytics || []; if (!rows.length) return ''; const requests = rows.reduce((sum, row) => sum + Number(row.requests || 0), 0); const successes = rows.reduce((sum, row) => sum + Number(row.successes || 0), 0); return `<article class="panel analytics-panel"><div class="panel-heading"><div><p class="eyebrow">Delivery analytics</p><h2>Loader activity</h2><p>Requests from the last 14 days.</p></div><span class="plan-badge">${successes} successful</span></div><div class="stat-grid"><article class="stat-card"><span>Requests</span><strong>${requests}</strong></article><article class="stat-card"><span>Successful</span><strong>${successes}</strong></article><article class="stat-card"><span>Failed</span><strong>${Math.max(0, requests - successes)}</strong></article></div><div class="analytics-bars">${rows.map(row => `<div title="${escapeHtml(row.period_date)}: ${row.requests} requests"><span style="height:${Math.max(4, Math.min(100, Number(row.requests || 0) * 10))}%"></span><small>${new Date(row.period_date).toLocaleDateString(undefined,{month:'numeric',day:'numeric'})}</small></div>`).join('')}</div></article>`; }
 function injectProjectPanels() { if (!state.currentProject || !state.currentAnalytics.length || document.querySelector('.analytics-panel')) return; document.querySelector('.page')?.insertAdjacentHTML('beforeend', analyticsPanel()); }
 
@@ -248,6 +268,33 @@ function bind() {
   document.querySelector('[data-action="save-source"]')?.addEventListener('click', async event => { const source = document.querySelector('#script-source')?.value || ''; const button = event.currentTarget; if (!source.trim()) return toast('Load or paste source before saving.', 'error'); button.disabled = true; try { const result = await sourceOperation({ action: 'save-version', scriptId: state.currentScript.id, source }); toast(`Version ${result.version.version_number} created.`); await hydrateProjectRoute(); } catch (error) { toast(error.message || 'Could not create a new version.', 'error'); } finally { button.disabled = false; } });
   document.querySelector('[data-action="restore-version"]')?.addEventListener('click', async event => { const button = event.currentTarget; if (!confirm('Restore this source as a new version? Existing history will remain unchanged.')) return; button.disabled = true; try { const result = await sourceOperation({ action: 'restore-version', scriptId: state.currentScript.id, versionId: button.dataset.versionId }); toast(`Restored as version ${result.version.version_number}.`); await hydrateProjectRoute(); } catch (error) { toast(error.message || 'Could not restore this version.', 'error'); } finally { button.disabled = false; } });
   document.querySelector('[data-action="scroll-versions"]')?.addEventListener('click', () => document.querySelector('#versions')?.scrollIntoView({ behavior: 'smooth' }));
+  document.querySelector('[data-action="scroll-builds"]')?.addEventListener('click', () => document.querySelector('#builds')?.scrollIntoView({ behavior: 'smooth' }));
+  document.querySelector('#delivery-settings-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const button = form.querySelector('button[type="submit"]');
+    const gameValues = String(data.get('allowedGameIds') || '').split(',').map(value => value.trim()).filter(Boolean);
+    if (gameValues.some(value => !/^\d+$/.test(value) || Number(value) <= 0)) return formMessage(form, 'Game restrictions must be positive numeric universe IDs separated by commas.');
+    button.disabled = true;
+    try {
+      const fixedRequireKey = state.currentScript.licensing_mode === 'KEY_REQUIRED' ? true : state.currentScript.licensing_mode === 'KEYLESS' ? false : data.get('requireKey') === 'on';
+      await updateScriptDelivery(state.currentScript.id, { enabled: data.get('enabled') === 'on', requireKey: fixedRequireKey, killswitch: data.get('killswitch') === 'on', allowedGameIds: gameValues.map(Number) });
+      toast('Delivery policy saved.');
+      await hydrateProjectRoute();
+    } catch (error) { formMessage(form, error.message || 'Could not update delivery policy.'); button.disabled = false; }
+  });
+  document.querySelectorAll('[data-build-action]').forEach(button => button.addEventListener('click', async () => {
+    const action = button.dataset.buildAction;
+    if (action === 'REVOKE' && !confirm('Revoke this immutable build? A revoked build cannot be published again.')) return;
+    if (action === 'PUBLISH' && !confirm('Publish this build? The current build will be superseded, and new sessions will use this one.')) return;
+    button.disabled = true;
+    try {
+      if (action === 'PUBLISH') await publishBuild(button.dataset.buildId); else await revokeBuild(button.dataset.buildId);
+      toast(action === 'PUBLISH' ? 'Build published.' : 'Build revoked.');
+      await hydrateProjectRoute();
+    } catch (error) { toast(error.message || 'Could not update the build.', 'error'); button.disabled = false; }
+  }));
   document.querySelector('[data-action="script-settings"]')?.addEventListener('click', () => { const panel = document.querySelector('#script-settings'); panel.hidden = !panel.hidden; panel.scrollIntoView({ behavior: 'smooth' }); });
   document.querySelector('#script-settings-form')?.addEventListener('submit', async event => { event.preventDefault(); const form = event.currentTarget; const data = new FormData(form); const button = form.querySelector('button[type="submit"]'); button.disabled = true; try { await updateScript(state.currentScript.id, { name: String(data.get('name')).trim(), description: String(data.get('description')).trim(), enabled: data.get('enabled') === 'on', protectionProfile: data.get('protectionProfile'), licensingMode: data.get('licensingMode'), autoProtect: data.get('autoProtect') === 'on', autoPublish: data.get('autoPublish') === 'on' }); toast('Script settings saved.'); await hydrateProjectRoute(); } catch (error) { formMessage(form, error.message || 'Could not update the script.'); button.disabled = false; } });
   document.querySelector('[data-action="delete-script"]')?.addEventListener('click', async () => { if (!confirm('Delete this script? Its source history will remain retained but inaccessible.')) return; try { await deleteScript(state.currentScript.id); toast('Script deleted.'); navigate(`projects/${state.currentProject.id}/scripts`, true); } catch (error) { toast(error.message || 'Could not delete script.', 'error'); } });

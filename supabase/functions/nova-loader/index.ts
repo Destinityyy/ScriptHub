@@ -72,15 +72,16 @@ export default {
         return response(new TextDecoder().decode(bytes));
       }
 
-      if (parts.length < 2) throw new Error("KEY_REQUIRED");
+      if (parts.length < 1) throw new Error("LOADER_NOT_FOUND");
       const slug = parts[0].replace(/\.lua$/, "");
-      const key = parts[1].replace(/\.lua$/, "");
+      const key = parts[1]?.replace(/\.lua$/, "") || null;
       const challengeSecret = randomSecret();
       const gameIdRaw = url.searchParams.get("game_id") || req.headers.get("x-game-id");
       const gameId = gameIdRaw && /^\d+$/.test(gameIdRaw) ? Number(gameIdRaw) : null;
       const challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_loader_challenge", {
         p_loader_slug: slug,
         p_key: key,
+        p_discord_id: url.searchParams.get("discord_id") || req.headers.get("x-discord-id"),
         p_device_id: url.searchParams.get("device_id") || req.headers.get("x-device-id"),
         p_game_id: gameId,
         p_secret_hash_hex: await sha256Hex(challengeSecret),

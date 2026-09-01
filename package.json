@@ -8,6 +8,7 @@
     "build": "node scripts/generate-config.mjs",
     "dev": "node scripts/generate-config.mjs && npx -y serve -p 3000 .",
     "check:novaauth": "node --check novaauth/app.js && node --check novaauth/config.js && node --check novaauth/supabase.js && node --check novaauth/entitlements.js",
+    "test:novaauth-security": "node --test tests/nova-loader-security.test.mjs",
     "db:setup": "node scripts/setup-database.mjs",
     "db:apply": "node scripts/apply-schema.mjs"
   },
