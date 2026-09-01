@@ -4,6 +4,10 @@
   "outputDirectory": ".",
   "rewrites": [
     {
+      "source": "/novaauth/loader/:path*",
+      "destination": "https://jpyqxpvdssamiizfxmzn.supabase.co/functions/v1/nova-loader/:path*"
+    },
+    {
       "source": "/novaauth",
       "destination": "/novaauth/index.html"
     },

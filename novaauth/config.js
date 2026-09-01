@@ -23,5 +23,5 @@ export function apiPath(path = '') {
 }
 
 export function loaderUrl(loaderId) {
-  return `${SUPABASE_FUNCTIONS_ORIGIN}/nova-loader/${encodeURIComponent(loaderId)}.lua`;
+  return `${typeof window === 'undefined' ? APP_ORIGIN : window.location.origin}${LOADER_BASE_PATH}/${encodeURIComponent(loaderId)}.lua`;
 }
