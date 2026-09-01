@@ -21,6 +21,14 @@ function fromHex(value: string) {
   return Uint8Array.from(value.match(/.{2}/g) || [], part => parseInt(part, 16));
 }
 function randomSecret() { return base64Url(crypto.getRandomValues(new Uint8Array(32))); }
+function requestDeviceId(req: Request) {
+  const explicit = req.headers.get("x-device-id");
+  if (explicit?.trim()) return explicit.trim();
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "";
+  const userAgent = req.headers.get("user-agent") || "";
+  const language = req.headers.get("accept-language") || "";
+  return forwarded || userAgent || language ? `server:${forwarded}|${userAgent}|${language}` : null;
+}
 async function sha256Hex(value: string | Uint8Array) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -86,7 +94,7 @@ export default {
         p_loader_slug: slug,
         p_key: key,
         p_discord_id: url.searchParams.get("discord_id") || req.headers.get("x-discord-id"),
-        p_device_id: url.searchParams.get("device_id") || req.headers.get("x-device-id"),
+        p_device_id: url.searchParams.get("device_id") || requestDeviceId(req),
         p_game_id: gameId,
         p_secret_hash_hex: await sha256Hex(challengeSecret),
       });
