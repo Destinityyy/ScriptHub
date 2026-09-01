@@ -1,0 +1,95 @@
+import "@supabase/functions-js/edge-runtime.d.ts";
+import { withSupabase } from "@supabase/server";
+
+const BUCKET = "nova-script-source";
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function json(body: unknown, status = 200) { return Response.json(body, { status, headers: { "Cache-Control": "no-store" } }); }
+function fail(error: unknown, status = 400) { return json({ error: error instanceof Error ? error.message : "Request failed" }, status); }
+function base64(bytes: Uint8Array) { let value = ""; for (const byte of bytes) value += String.fromCharCode(byte); return btoa(value); }
+function unbase64(value: string) { const raw = atob(value); return Uint8Array.from(raw, (char) => char.charCodeAt(0)); }
+
+function masterKeyBytes() {
+  const raw = Deno.env.get("NOVA_SOURCE_ENCRYPTION_KEY");
+  if (!raw) throw new Error("SOURCE_STORAGE_NOT_CONFIGURED");
+  const key = unbase64(raw);
+  if (key.byteLength !== 32) throw new Error("SOURCE_STORAGE_NOT_CONFIGURED");
+  return key;
+}
+
+async function aesKey(bytes: Uint8Array, usages: KeyUsage[]) { return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, usages); }
+async function sha256Hex(source: Uint8Array) { const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", source)); return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""); }
+
+async function encryptSource(source: Uint8Array) {
+  const dataKey = crypto.getRandomValues(new Uint8Array(32));
+  const sourceIv = crypto.getRandomValues(new Uint8Array(12));
+  const wrappingIv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: sourceIv }, await aesKey(dataKey, ["encrypt"]), source));
+  const wrappedKey = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: wrappingIv }, await aesKey(masterKeyBytes(), ["encrypt"]), dataKey));
+  const payload = new Uint8Array(sourceIv.byteLength + ciphertext.byteLength);
+  payload.set(sourceIv); payload.set(ciphertext, sourceIv.byteLength);
+  return { payload, encryptedStorageKey: JSON.stringify({ v: 1, wrappingIv: base64(wrappingIv), wrappedKey: base64(wrappedKey) }), sourceHash: await sha256Hex(source) };
+}
+
+async function decryptSource(payload: Uint8Array, encryptedStorageKey: string) {
+  const metadata = JSON.parse(encryptedStorageKey);
+  if (metadata?.v !== 1 || typeof metadata.wrappingIv !== "string" || typeof metadata.wrappedKey !== "string" || payload.byteLength <= 12) throw new Error("SOURCE_STORAGE_CORRUPT");
+  const dataKey = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unbase64(metadata.wrappingIv) }, await aesKey(masterKeyBytes(), ["decrypt"]), unbase64(metadata.wrappedKey)));
+  const source = await crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, await aesKey(dataKey, ["decrypt"]), payload.slice(12));
+  return new Uint8Array(source);
+}
+
+function sourceBytes(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) throw new Error("SOURCE_REQUIRED");
+  const bytes = encoder.encode(value);
+  if (bytes.byteLength > MAX_SOURCE_BYTES) throw new Error("SOURCE_TOO_LARGE");
+  return bytes;
+}
+
+async function getRpcRow(client: any, name: string, params: Record<string, unknown>) {
+  const { data, error } = await client.rpc(name, params);
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? data[0] : data;
+}
+
+async function storeVersion(ctx: any, scriptId: string, source: Uint8Array, restoredFrom: string | null = null) {
+  const encrypted = await encryptSource(source);
+  const storagePath = `${scriptId}/${crypto.randomUUID()}.bin`;
+  const { error: uploadError } = await ctx.supabaseAdmin.storage.from(BUCKET).upload(storagePath, new Blob([encrypted.payload], { type: "application/octet-stream" }), { contentType: "application/octet-stream", upsert: false });
+  if (uploadError) throw new Error(uploadError.message);
+  try {
+    return await getRpcRow(ctx.supabase, "nova_create_script_version", { p_script_id: scriptId, p_storage_path: storagePath, p_encrypted_storage_key: encrypted.encryptedStorageKey, p_source_hash_hex: encrypted.sourceHash, p_source_size: source.byteLength, p_restored_from: restoredFrom });
+  } catch (error) {
+    await ctx.supabaseAdmin.storage.from(BUCKET).remove([storagePath]);
+    throw error;
+  }
+}
+
+async function loadVersionSource(ctx: any, scriptId: string, versionId: string) {
+  const version = await getRpcRow(ctx.supabase, "nova_get_script_version_source", { p_script_id: scriptId, p_version_id: versionId });
+  if (!version) throw new Error("VERSION_NOT_FOUND");
+  const { data, error } = await ctx.supabaseAdmin.storage.from(BUCKET).download(version.storage_path);
+  if (error || !data) throw new Error(error?.message || "SOURCE_STORAGE_NOT_FOUND");
+  return { version, source: await decryptSource(new Uint8Array(await data.arrayBuffer()), version.encrypted_storage_key) };
+}
+
+export default {
+  fetch: withSupabase({ auth: "user" }, async (req, ctx) => {
+    if (req.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
+    try {
+      const body = await req.json();
+      const action = String(body?.action || "");
+      if (action === "create-script") {
+        const script = await getRpcRow(ctx.supabase, "nova_create_script", { p_project_id: body.projectId, p_name: body.name, p_description: body.description || "", p_protection_profile: body.protectionProfile || "LIGHT", p_licensing_mode: body.licensingMode || "KEY_REQUIRED" });
+        try { return json({ script, version: await storeVersion(ctx, script.id, sourceBytes(body.source)) }, 201); }
+        catch (error) { await ctx.supabase.rpc("nova_delete_script", { p_script_id: script.id }); throw error; }
+      }
+      if (action === "save-version") return json({ version: await storeVersion(ctx, String(body.scriptId), sourceBytes(body.source)) }, 201);
+      if (action === "get-source") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ versionId: version.id, source: decoder.decode(source) }); }
+      if (action === "restore-version") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ version: await storeVersion(ctx, String(body.scriptId), source, version.id) }, 201); }
+      return json({ error: "INVALID_ACTION" }, 400);
+    } catch (error) { return fail(error); }
+  }),
+};

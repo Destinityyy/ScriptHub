@@ -94,3 +94,33 @@ export async function listPlanKeys() {
   if (error) throw error;
   return data || [];
 }
+
+async function rpc(name, params = {}) {
+  const { data, error } = await supabase.rpc(name, params);
+  if (error) throw error;
+  return data;
+}
+
+const row = value => Array.isArray(value) ? value[0] : value;
+
+export async function listProjects() { return (await rpc('nova_list_projects')) || []; }
+export async function getWorkspaceStats() { return row(await rpc('nova_get_workspace_stats')); }
+export async function getProject(projectId) { return row(await rpc('nova_get_project', { p_project_id: projectId })); }
+export async function createProject(name, description) { return row(await rpc('nova_create_project', { p_name: name, p_description: description || '' })); }
+export async function updateProject(projectId, input) { return row(await rpc('nova_update_project', { p_project_id: projectId, p_name: input.name, p_description: input.description || '', p_enabled: input.enabled })); }
+export async function deleteProject(projectId) { return rpc('nova_delete_project', { p_project_id: projectId }); }
+export async function listProjectScripts(projectId) { return (await rpc('nova_list_project_scripts', { p_project_id: projectId })) || []; }
+export async function getScript(scriptId) { return row(await rpc('nova_get_script', { p_script_id: scriptId })); }
+export async function updateScript(scriptId, input) { return row(await rpc('nova_update_script', { p_script_id: scriptId, p_name: input.name, p_description: input.description || '', p_enabled: input.enabled, p_protection_profile: input.protectionProfile, p_licensing_mode: input.licensingMode, p_auto_protect: input.autoProtect, p_auto_publish: input.autoPublish })); }
+export async function deleteScript(scriptId) { return rpc('nova_delete_script', { p_script_id: scriptId }); }
+export async function listScriptVersions(scriptId) { return (await rpc('nova_list_script_versions', { p_script_id: scriptId })) || []; }
+export async function listProjectScriptKeys(projectId) { return (await rpc('nova_list_project_script_keys', { p_project_id: projectId })) || []; }
+export async function generateScriptKey(projectId, input) { return row(await rpc('nova_generate_script_key', { p_project_id: projectId, p_script_ids: input.scriptIds || [], p_duration_seconds: input.durationSeconds, p_max_devices: input.maxDevices, p_max_executions: input.maxExecutions, p_discord_id: input.discordId || null, p_note: input.note || '' })); }
+export async function updateScriptKey(keyId, action, expiresAt = null) { return row(await rpc('nova_update_script_key', { p_key_id: keyId, p_action: action, p_expires_at: expiresAt })); }
+
+export async function sourceOperation(input) {
+  const { data, error } = await supabase.functions.invoke('nova-source', { body: input });
+  if (error) throw error;
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
