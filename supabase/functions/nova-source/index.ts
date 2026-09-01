@@ -1,6 +1,5 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "@supabase/server";
-import { protectLuau } from "./protection/pipeline.mjs";
 
 const BUCKET = "nova-script-source";
 const MAX_SOURCE_BYTES = 1024 * 1024;
@@ -86,6 +85,9 @@ async function loadVersionSource(ctx: any, scriptId: string, versionId: string) 
 async function createProtectedBuild(ctx: any, scriptId: string, versionId: string, publish = false) {
   const startedAt = performance.now();
   const { source } = await loadVersionSource(ctx, scriptId, versionId);
+  // Keep the parser/VM runtime off create-script and save-version cold starts.
+  // Those actions only encrypt and store source; protection is loaded on demand.
+  const { protectLuau } = await import("./protection/pipeline.mjs");
   const result = await protectLuau(decoder.decode(source), { maxPasses: 36 });
   const artifact = encoder.encode(result.source);
   if (artifact.byteLength > 4 * 1024 * 1024) throw new Error("PROTECTED_BUILD_TOO_LARGE");
