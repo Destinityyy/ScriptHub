@@ -148,8 +148,8 @@ function deliveryPanel() {
   const url = loaderUrl(delivery.loader_slug);
   const requiresKey = delivery.licensing_mode === 'KEY_REQUIRED' || (delivery.licensing_mode === 'HYBRID' && delivery.loader_require_key);
   const command = requiresKey
-    ? `local device_id = game:GetService("RbxAnalyticsService"):GetClientId()\nscript_key = "keyhere"\nloadstring(game:HttpGet("${url}/" .. script_key .. "?game_id=" .. tostring(game.GameId) .. "&device_id=" .. tostring(device_id)))()`
-    : `local device_id = game:GetService("RbxAnalyticsService"):GetClientId()\nloadstring(game:HttpGet("${url}?game_id=" .. tostring(game.GameId) .. "&device_id=" .. tostring(device_id)))()`;
+    ? `script_key = "keyhere"\nloadstring(game:HttpGet("${url}/" .. script_key .. "?game_id=" .. tostring(game.GameId) .. "&device_id=" .. tostring(game:GetService("RbxAnalyticsService"):GetClientId())))()`
+    : `loadstring(game:HttpGet("${url}?game_id=" .. tostring(game.GameId) .. "&device_id=" .. tostring(game:GetService("RbxAnalyticsService"):GetClientId())))()`;
   const online = delivery.loader_enabled && !delivery.delivery_killswitch && delivery.published_build_id;
   const status = online ? 'Online' : delivery.delivery_killswitch ? 'Killed' : delivery.published_build_id ? 'Paused' : 'Awaiting build';
   const games = (delivery.allowed_game_ids || []).join(', ');

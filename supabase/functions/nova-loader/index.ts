@@ -10,7 +10,7 @@ function response(body: string, status = 200, contentType = "text/plain; charset
 }
 function errorResponse(error: unknown, status = 400) {
   const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
-  return response(`print(${JSON.stringify(`[FlowAuth]: ${message}`)})\nerror(${JSON.stringify(message)})`, status);
+  return response(`print(${JSON.stringify(`[NovaAuth]: ${message}`)})\nerror(${JSON.stringify(message)})`, status);
 }
 function base64Url(bytes: Uint8Array) {
   let raw = ""; for (const byte of bytes) raw += String.fromCharCode(byte);
@@ -33,9 +33,9 @@ async function verifyManifest(hashHex: string, signatureHex: string) {
 }
 function luaBootstrap(url: string, authenticated = false) {
   const phase = authenticated
-    ? `local _started=os.clock()\nprint(\"[FlowAuth]: [3/3] Successfully authenticated!\")`
-    : `local _started=os.clock()\nprint(\"[FlowAuth]: [1/3] Preparing runtime...\")\nprint(\"[FlowAuth]: [2/3] Connecting to server...\")`;
-  return `${phase}\nlocal _u=${JSON.stringify(url)}\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print(\"[FlowAuth]: Connection failed: \"..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print(\"[FlowAuth]: Authentication failed: \"..tostring(_r)) error(_e or \"Nova Auth delivery failed\") end\n${authenticated ? `print(string.format(\"[FlowAuth]: Authenticated in %.3fs\",os.clock()-_started))` : ""}\nreturn _f()`;
+    ? `local _started=os.clock()\nprint(\"[NovaAuth]: [3/3] Successfully authenticated!\")`
+    : `local _started=os.clock()\nprint(\"[NovaAuth]: [1/3] Preparing runtime...\")\nprint(\"[NovaAuth]: [2/3] Connecting to server...\")`;
+  return `${phase}\nlocal _u=${JSON.stringify(url)}\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print(\"[NovaAuth]: Connection failed: \"..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print(\"[NovaAuth]: Authentication failed: \"..tostring(_r)) error(_e or \"Nova Auth delivery failed\") end\n${authenticated ? `print(string.format(\"[NovaAuth]: Authenticated in %.3fs\",os.clock()-_started))` : ""}\nreturn _f()`;
 }
 function routeParts(url: URL) {
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
