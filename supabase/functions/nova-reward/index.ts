@@ -1,5 +1,5 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import { withSupabase } from "@supabase/server";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const PUBLIC_ORIGIN = "https://scripthub.online/reward";
 const encoder = new TextEncoder();
@@ -65,7 +65,14 @@ async function verifyStep(step: any, url: URL) {
 }
 
 export default {
-  fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
+  fetch: async (req: Request) => {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_SECRET_KEY");
+    if (!supabaseUrl || !serviceKey) return json({ error: "REWARD_SERVICE_NOT_CONFIGURED" }, 503);
+    const ctx = {
+      supabase: createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+      supabaseAdmin: createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+    };
     try {
       const url = new URL(req.url); const route = parts(url);
       if (req.method === "OPTIONS") return json({}, 204, { "Access-Control-Allow-Origin": "https://scripthub.online", "Access-Control-Allow-Headers": "authorization, content-type" });
@@ -104,5 +111,5 @@ export default {
       if (visitId) { const { data } = await ctx.supabaseAdmin.from("nova_reward_issuances").select("key_ciphertext,expires_at").eq("visit_id", visitId).maybeSingle(); if (data?.key_ciphertext) { const secret: any = await decrypt(data.key_ciphertext); status = { scriptKey: secret.scriptKey, expiresAt: data.expires_at }; } else status = { active: true }; }
       return html(page(config, status), 200, browserHeader ? { "Set-Cookie": browserHeader } : {});
     } catch (error) { const message = error instanceof Error ? error.message : "REWARD_FAILED"; const status = message.includes("NOT_FOUND") ? 404 : message.includes("AUTH") || message.includes("ACCESS") ? 401 : message.includes("COOLDOWN") || message.includes("BLOCK") || message.includes("LIMIT") ? 429 : 400; return json({ error: message }, status); }
-  }),
+  },
 };
