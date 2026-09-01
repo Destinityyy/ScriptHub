@@ -5,9 +5,14 @@ let parserPromise;
 
 function assetPath(name) {
   const url = new URL(`../${name}`, import.meta.url);
-  if (typeof Deno !== "undefined") return url.href;
   let path = decodeURIComponent(url.pathname);
   if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+  // Supabase's Edge compiler/runtime expects a filesystem path for local
+  // file:// assets. Passing the URL string makes it concatenate the scheme
+  // onto the temporary runtime directory (file:/var/tmp/...), which cannot
+  // be read by web-tree-sitter.
+  if (url.protocol === "file:") return path;
+  if (typeof Deno !== "undefined") return url.href;
   return path;
 }
 
