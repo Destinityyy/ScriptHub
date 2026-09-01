@@ -38,6 +38,10 @@ export async function signInWithDiscord() {
   });
 }
 
+export async function linkDiscordIdentity() {
+  return supabase.auth.linkIdentity({ provider: 'discord', options: { redirectTo: appUrl('oauth/callback') } });
+}
+
 export async function sendPasswordReset(email) {
   return supabase.auth.resetPasswordForEmail(email, { redirectTo: appUrl('reset-password') });
 }
@@ -123,6 +127,39 @@ export async function listScriptBuilds(scriptId) { return (await rpc('nova_list_
 export async function publishBuild(buildId) { return row(await rpc('nova_publish_build', { p_build_id: buildId })); }
 export async function revokeBuild(buildId) { return rpc('nova_revoke_build', { p_build_id: buildId }); }
 export async function getProjectAnalytics(projectId) { return (await rpc('nova_get_project_analytics', { p_project_id: projectId })) || []; }
+export async function getProjectWebhooks(projectId) { return row(await rpc('nova_get_project_webhooks', { p_project_id: projectId })); }
+export async function updateProjectWebhooks(projectId, input) { return row(await rpc('nova_update_project_webhooks', { p_project_id: projectId, p_enabled: input.enabled, p_logs_webhook_url: input.logsUrl || null, p_alert_webhook_url: input.alertUrl || null })); }
+export async function getRewardGateway(projectId) { return row(await rpc('nova_get_reward_gateway', { p_project_id: projectId })); }
+export async function saveRewardGateway(projectId, input) { return row(await rpc('nova_save_reward_gateway', {
+  p_project_id: projectId,
+  p_enabled: input.enabled,
+  p_title: input.title,
+  p_brand_label: input.brandLabel,
+  p_logo_url: input.logoUrl || null,
+  p_background_url: input.backgroundUrl || null,
+  p_accent_color: input.accentColor,
+  p_background_shade: input.backgroundShade,
+  p_key_duration_hours: input.keyDurationHours,
+  p_max_keys_per_visitor: input.maxKeysPerVisitor,
+  p_cooldown_hours: input.cooldownHours,
+  p_max_key_time_hours: input.maxKeyTimeHours,
+  p_allow_extensions: input.allowExtensions,
+  p_block_bypass_attempts: input.blockBypassAttempts,
+  p_allow_reset: input.allowReset,
+  p_country_blocks: input.countryBlocks || [],
+  p_script_ids: input.scriptIds || [],
+})); }
+export async function listRewardSteps(gatewayId) { return (await rpc('nova_list_reward_steps', { p_gateway_id: gatewayId })) || []; }
+export async function rewardAdminOperation(input) {
+  const { data, error } = await supabase.functions.invoke('nova-reward', { body: input });
+  if (error) {
+    let message = error.message || 'Reward operation failed.';
+    try { const response = error.context?.clone ? error.context.clone() : error.context; const body = response ? await response.json() : null; if (body?.error) message = body.error; } catch {}
+    throw new Error(message);
+  }
+  if (data?.error) throw new Error(data.error);
+  return data;
+}
 
 export async function sourceOperation(input) {
   const { data, error } = await supabase.functions.invoke('nova-source', { body: input });

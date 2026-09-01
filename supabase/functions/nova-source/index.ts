@@ -1,10 +1,12 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "@supabase/server";
+import { protectLuau } from "./protection/pipeline.mjs";
 
 const BUCKET = "nova-script-source";
 const MAX_SOURCE_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const BUILD_BUCKET = "nova-protected-builds";
 
 function json(body: unknown, status = 200) { return Response.json(body, { status, headers: { "Cache-Control": "no-store" } }); }
 function fail(error: unknown, status = 400) { return json({ error: error instanceof Error ? error.message : "Request failed" }, status); }
@@ -21,6 +23,12 @@ function masterKeyBytes() {
 
 async function aesKey(bytes: Uint8Array, usages: KeyUsage[]) { return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, usages); }
 async function sha256Hex(source: Uint8Array) { const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", source)); return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""); }
+async function hmacHex(value: Uint8Array) {
+  const secret = Deno.env.get("NOVA_BUILD_SIGNING_KEY");
+  if (!secret) throw new Error("BUILD_SIGNING_NOT_CONFIGURED");
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, value)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 
 async function encryptSource(source: Uint8Array) {
   const dataKey = crypto.getRandomValues(new Uint8Array(32));
@@ -75,6 +83,33 @@ async function loadVersionSource(ctx: any, scriptId: string, versionId: string) 
   return { version, source: await decryptSource(new Uint8Array(await data.arrayBuffer()), version.encrypted_storage_key) };
 }
 
+async function createProtectedBuild(ctx: any, scriptId: string, versionId: string, publish = false) {
+  const startedAt = performance.now();
+  const { source } = await loadVersionSource(ctx, scriptId, versionId);
+  const result = await protectLuau(decoder.decode(source), { maxPasses: 36 });
+  const artifact = encoder.encode(result.source);
+  if (artifact.byteLength > 4 * 1024 * 1024) throw new Error("PROTECTED_BUILD_TOO_LARGE");
+  const actorResult = await ctx.supabase.auth.getUser();
+  const actorId = actorResult.data?.user?.id;
+  if (!actorId) throw new Error("AUTH_REQUIRED");
+  const artifactHash = await sha256Hex(artifact);
+  const manifest = { ...result.manifest, scriptId, sourceVersionId: versionId, artifactHash, artifactSize: artifact.byteLength, createdAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt) };
+  const manifestBytes = encoder.encode(JSON.stringify(manifest));
+  const manifestHash = await sha256Hex(manifestBytes);
+  const manifestSignature = await hmacHex(new Uint8Array(manifestHash.match(/.{2}/g)!.map((part: string) => parseInt(part, 16))));
+  const storagePath = `${scriptId}/${crypto.randomUUID()}.lua`;
+  const { error: uploadError } = await ctx.supabaseAdmin.storage.from(BUILD_BUCKET).upload(storagePath, new Blob([artifact], { type: "text/plain; charset=utf-8" }), { contentType: "text/plain; charset=utf-8", upsert: false });
+  if (uploadError) throw new Error(uploadError.message);
+  try {
+    const build = await getRpcRow(ctx.supabaseAdmin, "nova_service_record_protected_build", { p_actor_id: actorId, p_script_id: scriptId, p_source_version_id: versionId, p_artifact_storage_path: storagePath, p_artifact_hash_hex: artifactHash, p_artifact_size: artifact.byteLength, p_manifest: manifest, p_manifest_hash_hex: manifestHash, p_manifest_signature_hex: manifestSignature, p_format_version: 1 });
+    if (publish) {
+      const published = await getRpcRow(ctx.supabase, "nova_publish_build", { p_build_id: build.id });
+      return { ...build, ...published, manifest };
+    }
+    return { ...build, manifest };
+  } catch (error) { await ctx.supabaseAdmin.storage.from(BUILD_BUCKET).remove([storagePath]); throw error; }
+}
+
 export default {
   fetch: withSupabase({ auth: "user" }, async (req, ctx) => {
     if (req.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED" }, 405);
@@ -89,6 +124,7 @@ export default {
       if (action === "save-version") return json({ version: await storeVersion(ctx, String(body.scriptId), sourceBytes(body.source)) }, 201);
       if (action === "get-source") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ versionId: version.id, source: decoder.decode(source) }); }
       if (action === "restore-version") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ version: await storeVersion(ctx, String(body.scriptId), source, version.id) }, 201); }
+      if (action === "protect-version") return json({ build: await createProtectedBuild(ctx, String(body.scriptId), String(body.versionId), body.publish === true) }, 201);
       return json({ error: "INVALID_ACTION" }, 400);
     } catch (error) { return fail(error); }
   }),

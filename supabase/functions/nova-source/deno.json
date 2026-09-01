@@ -1,6 +1,7 @@
 {
   "imports": {
     "@supabase/functions-js": "jsr:@supabase/functions-js@^2",
-    "@supabase/server": "npm:@supabase/server@^1"
+    "@supabase/server": "npm:@supabase/server@^1",
+    "web-tree-sitter": "npm:web-tree-sitter@0.25.10"
   }
 }
