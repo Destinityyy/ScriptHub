@@ -1,6 +1,6 @@
 import { Language, Parser } from "web-tree-sitter";
 import { BuildRandom, sha256Hex } from "./random.mjs";
-import { PASS_CATALOG, analyzeSymbols, rangesForAnnotated, renameFunctionLocals, transformLiterals, walk } from "./transforms.mjs";
+import { PASS_CATALOG, analyzeSymbols, envelopeWrap, honeypotBranches, localizeGlobals, minifySource, rangesForAnnotated, renameFunctionLocals, transformLiterals, walk } from "./transforms.mjs";
 import { virtualizeAnnotatedFunctions } from "./vm.mjs";
 
 export { PASS_CATALOG } from "./transforms.mjs";
@@ -62,7 +62,30 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
   const excludedRanges = rangesForAnnotated(protectedTree, virtualized.source);
   const transformed = transformLiterals(protectedTree, virtualized.source, rng, excludedRanges);
   protectedTree.delete();
-  const outputTree = await parseLuau(transformed.source);
+  // Late hardening stages: globals lose their landmarks, comments and
+  // indentation are stripped, and the whole payload is sealed inside a
+  // per-build randomized envelope. Dead honeypot key-checks stay OUTSIDE the
+  // envelope on purpose: static dumpers find them first and waste their time
+  // flipping branches in code that never runs.
+  const locTree = await parseLuau(transformed.source);
+  const localized = localizeGlobals(locTree, transformed.source, rng);
+  locTree.delete();
+  const minified = await minifySource(localized.source, parseLuau);
+  const honeypots = honeypotBranches(rng);
+  const enveloped = envelopeWrap(minified.source, rng);
+  // Summary marker stays outside the envelope: the per-region markers are
+  // sealed inside the blob by design, but owners and tests still get a
+  // grep-able proof of how many VM regions a build carries.
+  const composed = `${honeypots}\n--!nova-generated-region(regions=${virtualized.regions})\n${enveloped.source}`;
+  // The envelope stub is generated code with its own math/string/table/bit32
+  // landmarks; localize it together with everything else so no engine-global
+  // name survives anywhere in the artifact.
+  const finalTree = await parseLuau(composed);
+  const finalLocalized = localizeGlobals(finalTree, composed, rng);
+  finalTree.delete();
+  const finalSource = finalLocalized.source;
+  const localizedAll = [...new Set([...localized.localized, ...finalLocalized.localized])];
+  const outputTree = await parseLuau(finalSource);
   outputTree.delete();
   const elapsedMs = Math.round(performance.now() - started);
   if (elapsedMs > 12_000) throw new Error("PROTECTION_TIME_LIMIT_EXCEEDED");
@@ -75,6 +98,14 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
   if (transformed.applied.includes("string-layout")) applied.add("string-byte-escaping");
   if (transformed.applied.includes("boolean-rewrite")) applied.add("boolean-negation-rewrite");
   if (transformed.applied.includes("nil-rewrite")) applied.add("nil-expression-rewrite");
+  if (localized.localized.length) applied.add("global-localization");
+  if (minified.removed > 0) {
+    applied.add("comment-stripping");
+    applied.add("syntax-aware-minification");
+  }
+  applied.add("honeypot-decoys");
+  applied.add("envelope-wrap");
+  if (virtualized.configurations.some((config) => config.usesCalls)) applied.add("call-and-field-virtualization");
   if (virtualized.regions) {
     ["constant-pool-permutation", "constant-tag-randomization", "constant-number-masking", "constant-string-xor-layout", "ir-lowering", "ir-stack-verification", "ir-superinstruction-fusion", "slot-remapping", "opcode-permutation", "opcode-mask-randomization", "operand-mask-randomization", "handler-order-randomization", "handler-polymorphism", "helper-layout-randomization", "section-layout-randomization", "region-isolation"].forEach((name) => applied.add(name));
     for (const config of virtualized.configurations) {
@@ -83,17 +114,21 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
     }
   }
   return {
-    source: transformed.source,
+    source: finalSource,
     manifest: {
       pipeline: "nova-luau-2",
       parser: "tree-sitter-luau-1.2.0",
       irVersion: 2,
       vmVerifier: "nova-stack-verifier-2",
       formatVersion: 2,
+      envelope: "xor-b64-envelope-v1",
       seedCommitment: rng.commitment,
       inputHash: await sha256Hex(source),
-      outputHash: await sha256Hex(transformed.source),
-      passes: [...applied].filter((name) => availablePasses.includes(name) || name.startsWith("instruction-") || name.startsWith("dispatcher-")),
+      outputHash: await sha256Hex(finalSource),
+      localizedGlobals: localizedAll,
+      honeypots: 2,
+      commentsStripped: minified.removed,
+      passes: [...applied].filter((name) => availablePasses.includes(name) || name.startsWith("instruction-") || name.startsWith("dispatcher-") || ["global-localization", "comment-stripping", "honeypot-decoys", "envelope-wrap", "call-and-field-virtualization", "syntax-aware-minification"].includes(name)),
       passCatalog: PASS_CATALOG.map((pass) => pass.name),
       scopes: analysis.scopes.length,
       symbols: analysis.symbols.length,

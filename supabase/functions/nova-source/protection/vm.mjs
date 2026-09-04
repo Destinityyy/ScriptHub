@@ -59,14 +59,91 @@ function operatorOf(node, source) {
   return source.slice(left.endIndex, right.startIndex).trim();
 }
 
+// Engine globals that may be captured into the constant pool and resolved via
+// _G at runtime. Locals in slots always win, so shadowing stays correct, and
+// anything outside this set still fails closed (function stays native).
+const SAFE_RUNTIME_GLOBALS = new Set([
+  'game', 'workspace', 'script', 'plugin', 'math', 'string', 'table', 'bit32',
+  'os', 'utf8', 'task', 'buffer', 'vector', 'coroutine', 'tostring', 'tonumber',
+  'pairs', 'ipairs', 'select', 'print', 'warn', 'require', 'pcall', 'xpcall',
+  'error', 'assert', 'type', 'typeof', 'rawget', 'rawset', 'rawequal', 'rawlen',
+  'setmetatable', 'getmetatable', 'unpack', 'newproxy', 'collectgarbage',
+  'tick', 'time', '_G', '_VERSION',
+]);
+
+function compileValueRef(node, source, slots, constants, ir) {
+  // Leaves the referenced value on the stack with exactly one evaluation,
+  // so method receivers with side effects are never computed twice.
+  if (node.type === 'identifier') {
+    if (slots.has(node.text)) {
+      ir.push({ op: 'LOAD', arg: slots.get(node.text) });
+      return;
+    }
+    if (SAFE_RUNTIME_GLOBALS.has(node.text)) {
+      ir.push({ op: 'CONST', arg: addConstant(constants, { type: 'global', value: Array.from(new TextEncoder().encode(node.text)) }) });
+      return;
+    }
+    throw new Error(`VM_UNSUPPORTED_IDENTIFIER:${node.text}`);
+  }
+  if (node.type === 'dot_index_expression') {
+    compileValueRef(node.namedChild(0), source, slots, constants, ir);
+    const field = node.namedChild(1);
+    if (!field || field.type !== 'identifier') throw new Error('VM_UNSUPPORTED_FIELD');
+    ir.push({ op: 'GETFIELD', arg: addConstant(constants, { type: 'string', value: Array.from(new TextEncoder().encode(field.text)) }) });
+    return;
+  }
+  if (node.type === 'parenthesized_expression') {
+    compileExpression(node.namedChild(0), source, slots, constants, ir);
+    return;
+  }
+  if (node.type === 'function_call') {
+    compileCall(node, source, slots, constants, ir);
+    return;
+  }
+  throw new Error(`VM_UNSUPPORTED_BASE:${node.type}`);
+}
+
+function compileCall(node, source, slots, constants, ir) {
+  const callee = node.namedChild(0);
+  const argsNode = node.namedChild(1);
+  if (!callee || !argsNode || argsNode.type !== 'arguments') throw new Error('VM_UNSUPPORTED_CALL');
+  const args = [];
+  for (let index = 0; index < argsNode.namedChildCount; index++) args.push(argsNode.namedChild(index));
+  if (args.length > 32) throw new Error('VM_ARITY_LIMIT_EXCEEDED');
+  if (callee.type === 'method_index_expression') {
+    const receiver = callee.namedChild(0);
+    const method = callee.namedChild(1);
+    if (!receiver || !method || method.type !== 'identifier') throw new Error('VM_UNSUPPORTED_METHOD');
+    compileValueRef(receiver, source, slots, constants, ir);
+    ir.push({ op: 'DUP', arg: 0 });
+    ir.push({ op: 'GETFIELD', arg: addConstant(constants, { type: 'string', value: Array.from(new TextEncoder().encode(method.text)) }) });
+    // Stack is [receiver, method]; CALL needs [method, receiver, ...args].
+    ir.push({ op: 'SWAP', arg: 0 });
+    for (const arg of args) compileExpression(arg, source, slots, constants, ir);
+    ir.push({ op: 'CALL', arg: args.length + 1 });
+    return;
+  }
+  // Plain and dotted callees evaluate to the function value, then the args.
+  compileValueRef(callee, source, slots, constants, ir);
+  for (const arg of args) compileExpression(arg, source, slots, constants, ir);
+  ir.push({ op: 'CALL', arg: args.length });
+}
+
 function compileExpression(node, source, slots, constants, ir) {
   if (["number", "string", "true", "false", "nil"].includes(node.type)) {
     ir.push({ op: "CONST", arg: addConstant(constants, constantValue(node)) });
     return;
   }
   if (node.type === "identifier") {
-    if (!slots.has(node.text)) throw new Error(`VM_UNSUPPORTED_IDENTIFIER:${node.text}`);
-    ir.push({ op: "LOAD", arg: slots.get(node.text) });
+    compileValueRef(node, source, slots, constants, ir);
+    return;
+  }
+  if (node.type === "dot_index_expression") {
+    compileValueRef(node, source, slots, constants, ir);
+    return;
+  }
+  if (node.type === "function_call") {
+    compileCall(node, source, slots, constants, ir);
     return;
   }
   if (node.type === "parenthesized_expression") {
@@ -140,6 +217,11 @@ export function compileFunction(node, source) {
       ir.push({ op: "STORE", arg: slots.get(target.text) });
       continue;
     }
+    if (statement.type === "function_call") {
+      compileCall(statement, source, slots, constants, ir);
+      ir.push({ op: "POP", arg: 0 });
+      continue;
+    }
     if (statement.type === "return_statement") {
       const values = child(statement, "expression_list");
       if (!values || values.namedChildCount !== 1) throw new Error("VM_REQUIRES_SINGLE_RETURN");
@@ -168,6 +250,19 @@ export function verifyIR(fn) {
     else if (instruction.op === "STORE") { if (depth < 1 || instruction.arg >= fn.slots.size) throw new Error("VM_STACK_UNDERFLOW"); depth--; }
     else if (["NEG", "NOT", "LEN"].includes(instruction.op)) { if (depth < 1) throw new Error("VM_STACK_UNDERFLOW"); }
     else if (binary.has(instruction.op)) { if (depth < 2) throw new Error("VM_STACK_UNDERFLOW"); depth--; }
+    else if (instruction.op === "GETFIELD") {
+      if (instruction.arg >= fn.constants.length) throw new Error("VM_CONSTANT_OUT_OF_RANGE");
+      if (fn.constants[instruction.arg]?.type !== "string") throw new Error("VM_FIELD_NOT_A_STRING");
+      if (depth < 1) throw new Error("VM_STACK_UNDERFLOW");
+    }
+    else if (instruction.op === "CALL") {
+      if (!Number.isInteger(instruction.arg) || instruction.arg < 0 || instruction.arg > 64) throw new Error("VM_INVALID_OPERAND");
+      if (depth < instruction.arg + 1) throw new Error("VM_STACK_UNDERFLOW");
+      depth -= instruction.arg;
+    }
+    else if (instruction.op === "POP") { if (depth < 1) throw new Error("VM_STACK_UNDERFLOW"); depth--; }
+    else if (instruction.op === "DUP") { if (depth < 1) throw new Error("VM_STACK_UNDERFLOW"); depth++; }
+    else if (instruction.op === "SWAP") { if (depth < 2) throw new Error("VM_STACK_UNDERFLOW"); }
     else if (instruction.op === "RETURN") { if (depth < 1) throw new Error("VM_STACK_UNDERFLOW"); depth--; returned = true; }
     else throw new Error(`VM_INVALID_OPCODE:${instruction.op}`);
     if (depth > 2_048) throw new Error("VM_STACK_LIMIT_EXCEEDED");
@@ -212,6 +307,15 @@ function encodeConstant(value, tags, rng, positionSalt = 0) {
     const encoded = value.value.map((byte, idx) => (byte ^ ((key + idx * 31 + salt) & 0xff)) >>> 0);
     return `{${tags.string},{${encoded.join(",")}},${key},${salt}}`;
   }
+  if (value.type === "global") {
+    // Engine-global reference: the NAME travels through the same position
+    // keystream as strings (never plaintext), resolved via _G at runtime.
+    // value.value is already a byte array (see compileValueRef).
+    const key = rng.int(250) + 1;
+    const salt = rng.int(250) + 1;
+    const encoded = value.value.map((byte, idx) => (byte ^ ((key + idx * 31 + salt) & 0xff)) >>> 0);
+    return `{${tags.global},{${encoded.join(",")}},${key},${salt}}`;
+  }
   if (value.type === "boolean") return `{${value.value ? tags.true : tags.false},0,0}`;
   return `{${tags.nil},0,0}`;
 }
@@ -245,17 +349,26 @@ function handlerBody(operation, names, slotCount, variant) {
   if (operation === "NEG") return `${n.stack}[${n.top}]=-${n.stack}[${n.top}]`;
   if (operation === "NOT") return `${n.stack}[${n.top}]=not ${n.stack}[${n.top}]`;
   if (operation === "LEN") return `${n.stack}[${n.top}]=#${n.stack}[${n.top}]`;
+  if (operation === "GETFIELD") return `${n.stack}[${n.top}]=${n.stack}[${n.top}][${n.decode}(${n.pool}[${n.arg}+1])]`;
+  if (operation === "POP") return `${n.stack}[${n.top}]=nil;${n.top}=${n.top}-1`;
+  if (operation === "DUP") return `${n.top}=${n.top}+1;${n.stack}[${n.top}]=${n.stack}[${n.top}-1]`;
+  if (operation === "SWAP") return `local ${n.swapT}=${n.stack}[${n.top}];${n.stack}[${n.top}]=${n.stack}[${n.top}-1];${n.stack}[${n.top}-1]=${n.swapT}`;
+  if (operation === "CALL") {
+    if (variant === 0) return `local ${n.callF}=${n.stack}[${n.top}-${n.arg}];local ${n.callA}={};for ${n.callI}=1,${n.arg} do ${n.callA}[${n.callI}]=${n.stack}[${n.top}-${n.arg}+${n.callI}] end;local ${n.callR}=${n.callF}(table.unpack(${n.callA},1,${n.arg}));for ${n.callI}=${n.top},${n.top}-${n.arg}+1,-1 do ${n.stack}[${n.callI}]=nil end;${n.stack}[${n.top}-${n.arg}]=${n.callR};${n.top}=${n.top}-${n.arg}`;
+    return `local ${n.callF}=${n.stack}[${n.top}-${n.arg}];local ${n.callR}=${n.callF}(table.unpack(${n.stack},${n.top}-${n.arg}+1,${n.top}));for ${n.callI}=${n.top},${n.top}-${n.arg}+1,-1 do ${n.stack}[${n.callI}]=nil end;${n.stack}[${n.top}-${n.arg}]=${n.callR};${n.top}=${n.top}-${n.arg}`;
+  }
   return binaryBody(operation, n, variant);
 }
 
 function makeDecoder(name, tags, rng) {
   const entry = rng.name("_");
   const out = rng.name("_");
+  const outNil = rng.name("_");
   const index = rng.name("_");
   // Decoder is fail-closed: unknown tags error instead of returning nil, so a
   // patched pool entry cannot silently coerce into a bypass value. String
   // decoding uses the same position-dependent keystream as the encoder.
-  return `local function ${name}(${entry}) local t=${entry}[1];if t==${tags.number} then return ${entry}[2]-${entry}[3] elseif t==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return table.concat(${out}) elseif t==${tags.true} then return true elseif t==${tags.false} then return false elseif t==${tags.nil} then return nil end;error("invalid protected constant") end`;
+  return `local function ${name}(${entry}) local t=${entry}[1];if t==${tags.number} then return ${entry}[2]-${entry}[3] elseif t==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return table.concat(${out}) elseif t==${tags.global} then local ${outNil}={};for ${index}=1,#${entry}[2] do ${outNil}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return _G[table.concat(${outNil})] elseif t==${tags.true} then return true elseif t==${tags.false} then return false elseif t==${tags.nil} then return nil end;error("invalid protected constant") end`;
 }
 
 function dispatcher(handlers, opcode, names, rng, template) {
@@ -312,15 +425,15 @@ function buildRegion(fn, rng, regionIndex) {
   const slotCount = Math.max(1, fn.slots.size);
   const encoded = fused.ir.map((instruction) => {
     let argument = instruction.arg || 0;
-    if (instruction.op === "CONST") argument = poolMap.get(instruction.arg);
+    if (instruction.op === "CONST" || instruction.op === "GETFIELD") argument = poolMap.get(instruction.arg);
     else if (["LOAD", "STORE"].includes(instruction.op)) argument = slotMap.get(instruction.arg);
     else if (instruction.op === "LRETURN") argument = slotMap.get(instruction.slot);
     else if (instruction.op === "CSTORE") argument = poolMap.get(instruction.constant) * slotCount + slotMap.get(instruction.slot);
     return { operation: instruction.op, op: (opcode.get(instruction.op) ^ opMask) >>> 0, arg: (argument ^ argMask) >>> 0 };
   });
-  const tagValues = rng.shuffle([rng.int(500) + 31, rng.int(500) + 601, rng.int(500) + 1201, rng.int(500) + 1801, rng.int(500) + 2401]);
-  const tags = { number: tagValues[0], string: tagValues[1], true: tagValues[2], false: tagValues[3], nil: tagValues[4] };
-  const names = Object.fromEntries(["pc", "stack", "top", "slots", "code", "pool", "op", "arg", "decode"].map((key) => [key, rng.name("_")]));
+  const tagValues = rng.shuffle([rng.int(500) + 31, rng.int(500) + 601, rng.int(500) + 1201, rng.int(500) + 1801, rng.int(500) + 2401, rng.int(500) + 3001]);
+  const tags = { number: tagValues[0], string: tagValues[1], true: tagValues[2], false: tagValues[3], nil: tagValues[4], global: tagValues[5] };
+  const names = Object.fromEntries(["pc", "stack", "top", "slots", "code", "pool", "op", "arg", "decode", "callF", "callA", "callI", "callR", "swapT"].map((key) => [key, rng.name("_")]));
   const layout = rng.pick(["flat", "record", "split"]);
   const template = rng.pick(["map", "chain", "bucket"]);
   let codeDeclaration;
@@ -344,7 +457,8 @@ function buildRegion(fn, rng, regionIndex) {
   const decoys = Array.from({ length: decoyCount }, () => decoyConstant(tags, rng));
   const poolDeclaration = `local ${names.pool}={${realPool.concat(decoys).join(",")}}`;
   const slotInitializers = fn.paramNames.map((parameter) => `${names.slots}[${slotMap.get(fn.slots.get(parameter)) + 1}]=${parameter}`);
-  const dataSections = rng.shuffle([codeDeclaration, poolDeclaration, `local ${names.slots}={};${slotInitializers.join(";")}`, `local ${names.stack}={}`, `local ${names.top}=0`, `local ${names.pc}=1`]);
+  const slotDeclaration = slotInitializers.length ? `local ${names.slots}={};${slotInitializers.join(";")}` : `local ${names.slots}={}`;
+  const dataSections = rng.shuffle([codeDeclaration, poolDeclaration, slotDeclaration, `local ${names.stack}={}`, `local ${names.top}=0`, `local ${names.pc}=1`]);
   // Fail-closed tamper tripwire: pool/code length checks catch static patching
   // that inserts logging or swaps pool entries. Branch-flip patching inside a
   // handler body is addressed by never trusting client globals (see docs) and
@@ -356,7 +470,7 @@ function buildRegion(fn, rng, regionIndex) {
   const body = `${makeDecoder(names.decode, tags, rng)};${dataSections.join(";")};${integrityCheck};${dispatcher(handlers, opcode, names, rng, template)}`;
   return {
     source: `local function ${fn.name}(${fn.paramNames.join(",")}) ${body} end`,
-    config: { region: regionIndex, instructionLayout: layout, dispatcherTemplate: template, operationCount: operations.length, instructionCount: encoded.length, superinstructions: fused.count },
+    config: { region: regionIndex, instructionLayout: layout, dispatcherTemplate: template, operationCount: operations.length, instructionCount: encoded.length, superinstructions: fused.count, usesCalls: fused.ir.some((item) => item.op === "CALL" || item.op === "GETFIELD") },
   };
 }
 
@@ -395,7 +509,7 @@ export async function virtualizeAnnotatedFunctions(source, parseLuau, rng) {
     if (/getgenv|KEY_TIER|KEY_|script_key|premium|changeme/i.test(text)) sensitive.push(fn);
     else ordinary.push(fn);
   }
-  const autoBudget = 6;
+  const autoBudget = 10;
   const pickedSensitive = sensitive.slice(0, autoBudget);
   const pickedOrdinary = rng.shuffle(ordinary).slice(0, Math.max(0, autoBudget - pickedSensitive.length));
   const compiled = [...required, ...pickedSensitive, ...pickedOrdinary];

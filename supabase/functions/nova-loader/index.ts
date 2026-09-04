@@ -44,6 +44,68 @@ async function verifyManifest(hashHex: string, signatureHex: string) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   return crypto.subtle.verify("HMAC", key, fromHex(signatureHex), fromHex(hashHex));
 }
+const SESSION_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function randomLuaName() {
+  const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  let name = "_";
+  for (const byte of bytes) name += alphabet[byte % 52];
+  return name;
+}
+function wrapSessionPayload(artifactText: string) {
+  // Per-request envelope over the stored build. Fresh 128-bit key and fresh
+  // locals every delivery make each payload textually unique, so a leaked
+  // payload cannot be signature-matched and always traces to exactly one
+  // consumed one-time session. Static readers must run the stub, and running
+  // it is what the single-use session authorizes. Closed with assert so any
+  // edit to the blob errors instead of running attacker bytes.
+  const raw = encoder.encode(artifactText);
+  const key = crypto.getRandomValues(new Uint8Array(16));
+  const enc = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index++) enc[index] = (raw[index] + key[index % 16] + ((index * 31) & 0xff)) & 0xff;
+  let bin = "";
+  for (let index = 0; index < enc.length; index += 0x8000) {
+    bin += String.fromCharCode.apply(null, Array.from(enc.subarray(index, index + 0x8000)));
+  }
+  const blob = btoa(bin);
+  const B = randomLuaName();
+  const K = randomLuaName();
+  const T = randomLuaName();
+  const M = randomLuaName();
+  const O = randomLuaName();
+  const L = randomLuaName();
+  const N = randomLuaName();
+  const P = randomLuaName();
+  const I = randomLuaName();
+  const A = randomLuaName();
+  const C = randomLuaName();
+  const D = randomLuaName();
+  const E = randomLuaName();
+  const V = randomLuaName();
+  const S = randomLuaName();
+  return `local ${B}='${blob}' ` +
+    `local ${K}={${Array.from(key).join(",")}} ` +
+    `local ${T}='${SESSION_B64}' ` +
+    `local ${M}={} ` +
+    `for ${I}=1,64 do ${M}[${T}:sub(${I},${I})]=${I}-1 end ` +
+    `local ${O}={} ` +
+    `local ${L}=${raw.length} ` +
+    `local ${N}=0 ` +
+    `local ${P}=1 ` +
+    `while ${P}<=#${B} do ` +
+    `local ${A}=${M}[${B}:sub(${P},${P})] or 0 ` +
+    `local ${C}=${M}[${B}:sub(${P}+1,${P}+1)] or 0 ` +
+    `local ${D}=${M}[${B}:sub(${P}+2,${P}+2)] or 0 ` +
+    `local ${E}=${M}[${B}:sub(${P}+3,${P}+3)] or 0 ` +
+    `local ${V}=${A}*262144+${C}*4096+${D}*64+${E} ` +
+    `${N}=${N}+1 ${O}[${N}]=math.floor(${V}/65536) ` +
+    `${N}=${N}+1 ${O}[${N}]=math.floor(${V}/256)%256 ` +
+    `${N}=${N}+1 ${O}[${N}]=${V}%256 ` +
+    `${P}=${P}+4 end ` +
+    `local ${S}={} ` +
+    `for ${I}=1,${L} do ${S}[${I}]=string.char((${O}[${I}]-${K}[(((${I}-1)%16)+1)]-(((${I}-1)*31)%256))%256) end ` +
+    `return (assert(loadstring(table.concat(${S}))))()`;
+}
 function luaBootstrap(url: string, authenticated = false) {
   const phase = authenticated
     ? `local _started=os.clock()\nprint(\"[NovaAuth]: [3/3] Successfully authenticated!\")`
@@ -95,7 +157,7 @@ export default {
         // leaves the attacker with a static dump that the next key rotation,
         // HWID binding, execution limits, and killswitch contain server-side.
         const watermark = `-- NovaAuth one-time session ${String(authorization.token_id || parts[1]).slice(0, 8)}… build ${String(authorization.build_id || "").slice(0, 8)}… ${new Date().toISOString()} (unauthorized sharing violates the license; keys are single-HWID and revocable)\n`;
-        return response(watermark + new TextDecoder().decode(bytes));
+        return response(watermark + wrapSessionPayload(new TextDecoder().decode(bytes)));
       }
 
       if (parts.length < 1) throw new Error("LOADER_NOT_FOUND");
