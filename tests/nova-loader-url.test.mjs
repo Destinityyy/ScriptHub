@@ -28,7 +28,7 @@ test('static stub performs no validation and touches no database', () => {
 });
 
 test('bare slug serves the stub while keyed URLs start challenges', () => {
-  assert.match(loader, /if \(parts\.length === 1 && !url\.pathname\.endsWith\("\/"\)\)/);
+  assert.match(loader, /if \(parts\.length === 1 && !url\.searchParams\.has\("game_id"\)\)/);
   assert.match(loader, /return response\(staticStub\(slug\)\)/);
   const stubAt = loader.indexOf('return response(staticStub(slug))');
   const challengeAt = loader.indexOf('"nova_begin_loader_challenge"');
@@ -37,7 +37,9 @@ test('bare slug serves the stub while keyed URLs start challenges', () => {
 
 test('stub re-entry always lands in the challenge flow, never loops', () => {
   const stub = stubBody();
-  assert.match(stub, /\.\. _k \.\. "\?game_id="/);
+  assert.match(stub, /\(_k ~= "" and "\/" \.\. _k or ""\)/);
+  assert.match(stub, /"\?game_id="/);
+  assert.doesNotMatch(stub, /\/\/" \.\. _k/);
 });
 
 test('dashboard copies the clean two-line loader', () => {

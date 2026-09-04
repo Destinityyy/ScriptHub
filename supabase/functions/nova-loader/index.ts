@@ -113,7 +113,7 @@ function staticStub(slug: string) {
   // request. Served without validation or database access; every authorization
   // check still happens in the challenge/session exchange that follows.
   const base = `${PUBLIC_LOADER_ORIGIN}/${slug}.lua`;
-  return `local _k=script_key\nif (_k==nil or _k=="") and getgenv then _k=getgenv().script_key end\nif type(_k)~="string" then _k="" end\nlocal _u=${JSON.stringify(base + "/")} .. _k .. "?game_id=" .. tostring(game.GameId)\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print("[NovaAuth]: Connection failed: "..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print("[NovaAuth]: Authentication failed.") error(_e or "Nova Auth delivery failed") end\nreturn _f()`;
+  return `local _k=script_key\nif (_k==nil or _k=="") and getgenv then _k=getgenv().script_key end\nif type(_k)~="string" then _k="" end\nlocal _u=${JSON.stringify(base)} .. (_k ~= "" and "/" .. _k or "") .. "?game_id=" .. tostring(game.GameId)\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print("[NovaAuth]: Connection failed: "..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print("[NovaAuth]: Authentication failed.") error(_e or "Nova Auth delivery failed") end\nreturn _f()`;
 }
 function luaBootstrap(url: string, authenticated = false) {
   const phase = authenticated
@@ -211,10 +211,12 @@ export default {
       // Strict input bounds before any RPC: oversized slugs/keys/devices are
       // rejected without touching the database (fail closed, no oracle detail).
       if (slug.length > 128 || (key && key.length > 256)) throw new Error("LOADER_NOT_FOUND");
-      // Bare slug with no trailing slash: serve the static stub. The stub
-      // always re-enters with a trailing slash (even when the key is empty),
-      // so it lands in the challenge flow below and can never loop here.
-      if (parts.length === 1 && !url.pathname.endsWith("/")) {
+      // Bare slug with no query string: serve the static stub. Anything with
+      // a game_id (or a key segment) is a challenge request, including the
+      // stub's own keyless re-entry, so this branch can never loop into
+      // itself. Trailing-slash URLs must not be generated: the platform
+      // serves the SPA fallback (HTML) for them instead of this function.
+      if (parts.length === 1 && !url.searchParams.has("game_id")) {
         return response(staticStub(slug));
       }
       const challengeSecret = randomSecret();
