@@ -106,6 +106,15 @@ function wrapSessionPayload(artifactText: string) {
     `for ${I}=1,${L} do ${S}[${I}]=string.char((${O}[${I}]-${K}[(((${I}-1)%16)+1)]-(((${I}-1)*31)%256))%256) end ` +
     `return (assert(loadstring(table.concat(${S}))))()`;
 }
+function staticStub(slug: string) {
+  // Static per-script loader: the copied command carries no key and no string
+  // concatenation. The stub reads script_key (plain global or getgenv) plus
+  // the game id at runtime and starts the normal challenge flow as its second
+  // request. Served without validation or database access; every authorization
+  // check still happens in the challenge/session exchange that follows.
+  const base = `${PUBLIC_LOADER_ORIGIN}/${slug}.lua`;
+  return `local _k=script_key\nif (_k==nil or _k=="") and getgenv then _k=getgenv().script_key end\nif type(_k)~="string" then _k="" end\nlocal _u=${JSON.stringify(base + "/")} .. _k .. "?game_id=" .. tostring(game.GameId)\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print("[NovaAuth]: Connection failed: "..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print("[NovaAuth]: Authentication failed.") error(_e or "Nova Auth delivery failed") end\nreturn _f()`;
+}
 function luaBootstrap(url: string, authenticated = false) {
   const phase = authenticated
     ? `local _started=os.clock()\nprint(\"[NovaAuth]: [3/3] Successfully authenticated!\")`
@@ -202,6 +211,12 @@ export default {
       // Strict input bounds before any RPC: oversized slugs/keys/devices are
       // rejected without touching the database (fail closed, no oracle detail).
       if (slug.length > 128 || (key && key.length > 256)) throw new Error("LOADER_NOT_FOUND");
+      // Bare slug with no trailing slash: serve the static stub. The stub
+      // always re-enters with a trailing slash (even when the key is empty),
+      // so it lands in the challenge flow below and can never loop here.
+      if (parts.length === 1 && !url.pathname.endsWith("/")) {
+        return response(staticStub(slug));
+      }
       const challengeSecret = randomSecret();
       const gameIdRaw = url.searchParams.get("game_id") || req.headers.get("x-game-id");
       const gameId = gameIdRaw && /^\d+$/.test(gameIdRaw) ? Number(gameIdRaw) : null;
