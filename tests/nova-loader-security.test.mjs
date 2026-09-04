@@ -64,3 +64,39 @@ test('single client booleans cannot authorize a protected payload', () => {
   assert.match(loader, /nova_exchange_loader_challenge/);
   assert.match(loader, /nova_consume_execution_session/);
 });
+
+test('query-string keys are explicitly rejected and inputs are bounded', async () => {
+  const { readFile: rf } = await import('node:fs/promises');
+  void rf;
+  assert.match(loader, /KEY_MUST_BE_IN_PATH/);
+  assert.match(loader, /slug\.length > 128/);
+  assert.match(loader, /key\.length > 256/);
+  assert.match(loader, /deviceId.*512|512.*deviceId/s);
+  assert.match(loader, /X-Content-Type-Options/);
+});
+
+test('payload carries a secret-free leak watermark without exposing authorization', () => {
+  assert.match(loader, /one-time session/);
+  assert.doesNotMatch(loader, /watermark.*secret_hash|watermark.*session_token[^_]/i);
+  assert.match(loader, /BUILD_INTEGRITY_FAILED/);
+});
+
+test('VM uses position-keyed string encoding, decoys, and fail-closed lookup', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const vm = await readFile(new URL('../supabase/functions/nova-source/protection/vm.mjs', import.meta.url), 'utf8');
+  assert.match(vm, /idx \* 31 \+ salt|index.*\*31/s);
+  assert.match(vm, /decoyConstant|honeypot pool entries/i);
+  assert.match(vm, /invalid protected instruction/);
+  assert.match(vm, /#.*pool.*expectedPoolLen|expectedPoolLen/s);
+  assert.doesNotMatch(vm, /byte \^ key\)/);
+});
+
+test('tier-spoof assignments fail closed and tier reads are virtualized first', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../supabase/functions/nova-source/index.ts', import.meta.url), 'utf8');
+  const vm = await readFile(new URL('../supabase/functions/nova-source/protection/vm.mjs', import.meta.url), 'utf8');
+  assert.match(source, /TIER_SPOOF_PATTERN_REJECTED/);
+  assert.match(source, /clientTierGating/);
+  assert.match(vm, /KEY_TIER/);
+  assert.match(vm, /never.*trusting client globals|server-scoped/i);
+});

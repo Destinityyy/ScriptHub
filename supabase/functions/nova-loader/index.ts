@@ -6,7 +6,12 @@ const PUBLIC_LOADER_ORIGIN = "https://scripthub.online/novaauth/loader";
 const encoder = new TextEncoder();
 
 function response(body: string, status = 200, contentType = "text/plain; charset=utf-8") {
-  return new Response(body, { status, headers: { "Content-Type": contentType, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+  // Fail-closed delivery headers: never cache a one-time bootstrap/payload,
+  // never sniff it as HTML, never allow framing. Authorization itself is fully
+  // server-side (challenge -> one-time session -> consume-once payload); there
+  // are intentionally no client-side success flags that a crack could flip,
+  // and no query-string key fallback (see below).
+  return new Response(body, { status, headers: { "Content-Type": contentType, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 function errorResponse(error: unknown, status = 400) {
   const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
@@ -84,20 +89,37 @@ export default {
         const bytes = new Uint8Array(await artifact.arrayBuffer());
         if (await sha256Hex(bytes) !== authorization.artifact_hash_hex) throw new Error("BUILD_INTEGRITY_FAILED");
         if (!await verifyManifest(authorization.manifest_hash_hex, authorization.manifest_signature_hex)) throw new Error("BUILD_MANIFEST_INVALID");
-        return response(new TextDecoder().decode(bytes));
+        // Per-execution leak watermark (comment-only, no secrets): a dumped
+        // payload can be traced to its one-time session/build for revocation.
+        // It does NOT authorize anything client-side; a removed watermark still
+        // leaves the attacker with a static dump that the next key rotation,
+        // HWID binding, execution limits, and killswitch contain server-side.
+        const watermark = `-- NovaAuth one-time session ${String(authorization.token_id || parts[1]).slice(0, 8)}… build ${String(authorization.build_id || "").slice(0, 8)}… ${new Date().toISOString()} (unauthorized sharing violates the license; keys are single-HWID and revocable)\n`;
+        return response(watermark + new TextDecoder().decode(bytes));
       }
 
       if (parts.length < 1) throw new Error("LOADER_NOT_FOUND");
+      // Keys live in the URL path only. A `?key=` query value is NEVER honored:
+      // accepting it would encourage logging/caching long-lived secrets and a
+      // `getgenv().KEY="x"`-style injection that skips path validation.
+      if (url.searchParams.has("key") || url.searchParams.has("script_key") || url.searchParams.has("apikey")) throw new Error("KEY_MUST_BE_IN_PATH");
       const slug = parts[0].replace(/\.lua$/, "");
       const key = parts[1]?.replace(/\.lua$/, "") || null;
+      // Strict input bounds before any RPC: oversized slugs/keys/devices are
+      // rejected without touching the database (fail closed, no oracle detail).
+      if (slug.length > 128 || (key && key.length > 256)) throw new Error("LOADER_NOT_FOUND");
       const challengeSecret = randomSecret();
       const gameIdRaw = url.searchParams.get("game_id") || req.headers.get("x-game-id");
       const gameId = gameIdRaw && /^\d+$/.test(gameIdRaw) ? Number(gameIdRaw) : null;
+      const discordId = url.searchParams.get("discord_id") || req.headers.get("x-discord-id");
+      const deviceId = url.searchParams.get("device_id") || requestDeviceId(req);
+      if (discordId && discordId.length > 64) throw new Error("DELIVERY_FAILED");
+      if (deviceId && deviceId.length > 512) throw new Error("DELIVERY_FAILED");
       const challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_loader_challenge", {
         p_loader_slug: slug,
         p_key: key,
-        p_discord_id: url.searchParams.get("discord_id") || req.headers.get("x-discord-id"),
-        p_device_id: url.searchParams.get("device_id") || requestDeviceId(req),
+        p_discord_id: discordId,
+        p_device_id: deviceId,
         p_game_id: gameId,
         p_secret_hash_hex: await sha256Hex(challengeSecret),
       });

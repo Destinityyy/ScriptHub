@@ -18,8 +18,12 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <script>
       (() => {
-        const saved = localStorage.getItem('nova-theme') || 'SYSTEM';
-        document.documentElement.dataset.theme = saved.toLowerCase();
+        const allowed = new Set(['SYSTEM','CHARCOAL','PEARL_WHITE','MIDNIGHT_BLUE','GALAXY_PURPLE','COSMIC_VIOLET','COTTON_CANDY','ARCTIC_FROST','NEON_BLUE','EMERALD_DARK','SUNSET','BLOOD_RED','CYANIC','AMBER_GLOW','DEEP_VIOLET','NEON_CYBER','NEON_PURPLE','ROYAL_BLUE','DEEP_OCEAN','ORANGE','AMOLED','ASH_GRAY']);
+        let saved = String(localStorage.getItem('nova-theme') || 'SYSTEM').toUpperCase().replace(/-/g, '_');
+        if (saved === 'LIGHT') saved = 'PEARL_WHITE';
+        if (saved === 'DARK') saved = 'CHARCOAL';
+        if (!allowed.has(saved)) saved = 'SYSTEM';
+        document.documentElement.dataset.theme = saved.toLowerCase().replace(/_/g, '-');
       })();
     </script>
     <link rel="stylesheet" href="/novaauth/style.css" />

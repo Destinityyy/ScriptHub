@@ -50,6 +50,10 @@ async function decryptSource(payload: Uint8Array, encryptedStorageKey: string) {
 
 function sourceBytes(value: unknown) {
   if (typeof value !== "string" || !value.trim()) throw new Error("SOURCE_REQUIRED");
+  // Fail closed on planted tier spoofs at save time (also re-checked at build).
+  if (/getgenv\s*\(\s*\)\s*\.\s*KEY_TIER\s*=\s*[^=]/i.test(value) && /KEY_TIER\s*=\s*["']premium["']/i.test(value)) {
+    throw new Error("TIER_SPOOF_PATTERN_REJECTED: remove hardcoded KEY_TIER assignments; gate premium with server-scoped script keys instead");
+  }
   const bytes = encoder.encode(value);
   if (bytes.byteLength > MAX_SOURCE_BYTES) throw new Error("SOURCE_TOO_LARGE");
   return bytes;
@@ -82,20 +86,34 @@ async function loadVersionSource(ctx: any, scriptId: string, versionId: string) 
   return { version, source: await decryptSource(new Uint8Array(await data.arrayBuffer()), version.encrypted_storage_key) };
 }
 
+function detectTierGating(sourceText: string) {
+  // A hardcoded `getgenv().KEY_TIER = "premium"` (single `=`) in stored source
+  // is a planted bypass: anyone copying the script gets premium without a key.
+  // Fail closed at build time. Reads (`== "premium"`) are allowed but flagged:
+  // premium must ALSO be enforced by separate server-scoped scripts/keys, or a
+  // runtime `getgenv().KEY_TIER="premium"` injection unlocks it for free.
+  const hasAssignmentBackdoor = /getgenv\s*\(\s*\)\s*\.\s*KEY_TIER\s*=\s*[^=]/i.test(sourceText) && /KEY_TIER\s*=\s*["']premium["']/i.test(sourceText);
+  const hasTierRead = /getgenv\s*\(\s*\)\s*\.\s*KEY_TIER/i.test(sourceText) || /KEY_TIER\s*==\s*["']premium["']/i.test(sourceText);
+  return { hasAssignmentBackdoor, hasTierRead };
+}
+
 async function createProtectedBuild(ctx: any, scriptId: string, versionId: string, publish = false) {
   const startedAt = performance.now();
   const { source } = await loadVersionSource(ctx, scriptId, versionId);
+  const sourceText = decoder.decode(source);
+  const tier = detectTierGating(sourceText);
+  if (tier.hasAssignmentBackdoor) throw new Error("TIER_SPOOF_PATTERN_REJECTED: remove hardcoded KEY_TIER assignments; gate premium with server-scoped script keys instead");
   // Keep the parser/VM runtime off create-script and save-version cold starts.
   // Those actions only encrypt and store source; protection is loaded on demand.
   const { protectLuau } = await import("./protection/pipeline.mjs");
-  const result = await protectLuau(decoder.decode(source), { maxPasses: 36 });
+  const result = await protectLuau(sourceText, { maxPasses: 36 });
   const artifact = encoder.encode(result.source);
   if (artifact.byteLength > 4 * 1024 * 1024) throw new Error("PROTECTED_BUILD_TOO_LARGE");
   const actorResult = await ctx.supabase.auth.getUser();
   const actorId = actorResult.data?.user?.id;
   if (!actorId) throw new Error("AUTH_REQUIRED");
   const artifactHash = await sha256Hex(artifact);
-  const manifest = { ...result.manifest, scriptId, sourceVersionId: versionId, artifactHash, artifactSize: artifact.byteLength, createdAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt) };
+  const manifest = { ...result.manifest, scriptId, sourceVersionId: versionId, artifactHash, artifactSize: artifact.byteLength, createdAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - startedAt), clientTierGating: tier.hasTierRead ? "client-global-insecure-use-scoped-keys" : "server-scoped" };
   const manifestBytes = encoder.encode(JSON.stringify(manifest));
   const manifestHash = await sha256Hex(manifestBytes);
   const manifestSignature = await hmacHex(new Uint8Array(manifestHash.match(/.{2}/g)!.map((part: string) => parseInt(part, 16))));

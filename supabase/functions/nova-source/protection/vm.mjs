@@ -193,18 +193,39 @@ function fuseSuperinstructions(ir) {
   return { ir: output, count };
 }
 
-function encodeConstant(value, tags, rng) {
+function encodeConstant(value, tags, rng, positionSalt = 0) {
   if (value.type === "number") {
+    // Position-bound additive mask: identical literals at different pool slots
+    // produce different stored pairs, so dumping two decoded values never
+    // reveals the mask for a third. Floats stay exact (integers only reach here
+    // in practice; non-integers fall through the same reversible path).
     const mask = rng.int(1_000_003) + 20_003;
-    return `{${tags.number},${value.value + mask},${mask}}`;
+    const tweak = (positionSalt >>> 0) * 7919;
+    return `{${tags.number},${value.value + mask + tweak},${mask + tweak}}`;
   }
   if (value.type === "string") {
+    // Position-dependent keystream: byte i is XORed with (key + i*31 + salt).
+    // A single-byte XOR dump, a reversed-plaintext dump, or flipping one stored
+    // byte no longer yields a second valid plaintext. The salt is per-constant.
     const key = rng.int(250) + 1;
-    const encoded = value.value.map((byte) => (byte ^ key) >>> 0);
-    return `{${tags.string},{${encoded.join(",")}},${key}}`;
+    const salt = rng.int(250) + 1;
+    const encoded = value.value.map((byte, idx) => (byte ^ ((key + idx * 31 + salt) & 0xff)) >>> 0);
+    return `{${tags.string},{${encoded.join(",")}},${key},${salt}}`;
   }
   if (value.type === "boolean") return `{${value.value ? tags.true : tags.false},0,0}`;
   return `{${tags.nil},0,0}`;
+}
+
+function decoyConstant(tags, rng) {
+  // Honeypot pool entries that are never referenced by real instructions.
+  // A dumper that logs the whole constant pool chases these instead of the key.
+  const baits = ["premium", "admin", "owner", "changeme", "licensed", "valid", "authorized"];
+  if (rng.bool()) {
+    const text = rng.pick(baits) + rng.int(9999);
+    const bytes = Array.from(new TextEncoder().encode(text));
+    return encodeConstant({ type: "string", value: bytes }, tags, rng, 5000 + rng.int(5000));
+  }
+  return encodeConstant({ type: "number", value: rng.int(900000) + 100000 }, tags, rng, 5000 + rng.int(5000));
 }
 
 function binaryBody(operation, names, variant) {
@@ -231,7 +252,10 @@ function makeDecoder(name, tags, rng) {
   const entry = rng.name("_");
   const out = rng.name("_");
   const index = rng.name("_");
-  return `local function ${name}(${entry}) local t=${entry}[1];if t==${tags.number} then return ${entry}[2]-${entry}[3] elseif t==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],${entry}[3])) end;return table.concat(${out}) elseif t==${tags.true} then return true elseif t==${tags.false} then return false elseif t==${tags.nil} then return nil end;error("invalid protected constant") end`;
+  // Decoder is fail-closed: unknown tags error instead of returning nil, so a
+  // patched pool entry cannot silently coerce into a bypass value. String
+  // decoding uses the same position-dependent keystream as the encoder.
+  return `local function ${name}(${entry}) local t=${entry}[1];if t==${tags.number} then return ${entry}[2]-${entry}[3] elseif t==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return table.concat(${out}) elseif t==${tags.true} then return true elseif t==${tags.false} then return false elseif t==${tags.nil} then return nil end;error("invalid protected constant") end`;
 }
 
 function dispatcher(handlers, opcode, names, rng, template) {
@@ -240,13 +264,25 @@ function dispatcher(handlers, opcode, names, rng, template) {
     const tableName = rng.name("_");
     const result = rng.name("_");
     const done = rng.name("_");
+    const used = new Set(handlers.map(h => h.id));
+    // Decoy opcodes: static table dumps show fail-closed traps that never run.
+    // A dispatcher hook that blindly replays or flips logged opcodes hits these.
+    const decoys = [];
+    for (let i = 0; i < 4; i++) {
+      let id = 101 + rng.int(4000);
+      if (used.has(id)) continue;
+      used.add(id);
+      decoys.push(`[${id}]=function() error("invalid protected instruction") end`);
+    }
     const entries = rng.shuffle(handlers).map((handler) => {
       const terminal = handler.operation === "RETURN" || handler.operation === "LRETURN";
       const suffix = terminal ? "" : `;return ${n.top},false,nil`;
       const body = terminal ? `local v=(function() ${handler.body} end)();return ${n.top},true,v` : `${handler.body}${suffix}`;
       return `[${handler.id}]=function(${n.stack},${n.slots},${n.pool},${n.top},${n.arg}) ${body} end`;
     });
-    return `local ${tableName}={${entries.join(",")}};while true do ${n.fetch};local ${result},${done},v=${tableName}[${n.op}](${n.stack},${n.slots},${n.pool},${n.top},${n.arg});${n.top}=${result};if ${done} then return v end end`;
+    // Fail closed on unknown opcode instead of silently returning nil: a hooked
+    // dispatcher that swallows the lookup cannot fall through into success.
+    return `local ${tableName}={${entries.concat(decoys).join(",")}};while true do ${n.fetch};local _h=${tableName}[${n.op}];if _h==nil then error("invalid protected instruction") end;local ${result},${done},v=_h(${n.stack},${n.slots},${n.pool},${n.top},${n.arg});${n.top}=${result};if ${done} then return v end end`;
   }
   if (template === "bucket") {
     const groups = [[], [], []];
@@ -303,10 +339,21 @@ function buildRegion(fn, rng, regionIndex) {
   }
   names.fetch = fetch;
   const handlers = operations.map((operation) => ({ operation, id: opcode.get(operation), body: handlerBody(operation, names, slotCount, rng.int(2)) }));
-  const poolDeclaration = `local ${names.pool}={${poolOrder.map((item) => encodeConstant(item.value, tags, rng)).join(",")}}`;
+  const realPool = poolOrder.map((item, poolIdx) => encodeConstant(item.value, tags, rng, poolIdx));
+  const decoyCount = 2 + rng.int(3);
+  const decoys = Array.from({ length: decoyCount }, () => decoyConstant(tags, rng));
+  const poolDeclaration = `local ${names.pool}={${realPool.concat(decoys).join(",")}}`;
   const slotInitializers = fn.paramNames.map((parameter) => `${names.slots}[${slotMap.get(fn.slots.get(parameter)) + 1}]=${parameter}`);
   const dataSections = rng.shuffle([codeDeclaration, poolDeclaration, `local ${names.slots}={};${slotInitializers.join(";")}`, `local ${names.stack}={}`, `local ${names.top}=0`, `local ${names.pc}=1`]);
-  const body = `${makeDecoder(names.decode, tags, rng)};${dataSections.join(";")};${dispatcher(handlers, opcode, names, rng, template)}`;
+  // Fail-closed tamper tripwire: pool/code length checks catch static patching
+  // that inserts logging or swaps pool entries. Branch-flip patching inside a
+  // handler body is addressed by never trusting client globals (see docs) and
+  // by keeping authorization server-side; the tripwire raises the cost of the
+  // cheapest static edits.
+  const expectedPoolLen = realPool.length + decoys.length;
+  const expectedCodeLen = layout === "flat" ? encoded.length * 2 : encoded.length;
+  const integrityCheck = `if #${names.pool}~=${expectedPoolLen} then error("invalid protected region") end;if #${names.code}~=${expectedCodeLen} then error("invalid protected region") end`;
+  const body = `${makeDecoder(names.decode, tags, rng)};${dataSections.join(";")};${integrityCheck};${dispatcher(handlers, opcode, names, rng, template)}`;
   return {
     source: `local function ${fn.name}(${fn.paramNames.join(",")}) ${body} end`,
     config: { region: regionIndex, instructionLayout: layout, dispatcherTemplate: template, operationCount: operations.length, instructionCount: encoded.length, superinstructions: fused.count },
@@ -333,9 +380,25 @@ export async function virtualizeAnnotatedFunctions(source, parseLuau, rng) {
       if (explicit) { tree.delete(); throw error; }
     }
   }
-  // Required regions never downgrade. Other verifier-safe functions are
-  // selected automatically, keeping complex code native for hybrid execution.
-  const compiled = [...required, ...rng.shuffle(automatic).slice(0, Math.min(6, automatic.length))];
+  // Required regions never downgrade. Functions that gate access behind client
+  // globals (getgenv().KEY_TIER, script_key comparisons, "premium" branches)
+  // are prioritized for virtualization so their literals never survive as
+  // native plaintext: an attacker who sets getgenv().KEY_TIER="premium" still
+  // faces VM-encoded, position-keyed constants plus server-side key scoping.
+  // NOTE: virtualization raises cost but cannot stop branch-flipping alone.
+  // Premium features must be separate server-scoped scripts/keys, never an
+  // `if tier == "premium"` branch in one shared script (see docs security).
+  const sensitive = [];
+  const ordinary = [];
+  for (const fn of automatic) {
+    const text = source.slice(fn.node.startIndex, fn.node.endIndex);
+    if (/getgenv|KEY_TIER|KEY_|script_key|premium|changeme/i.test(text)) sensitive.push(fn);
+    else ordinary.push(fn);
+  }
+  const autoBudget = 6;
+  const pickedSensitive = sensitive.slice(0, autoBudget);
+  const pickedOrdinary = rng.shuffle(ordinary).slice(0, Math.max(0, autoBudget - pickedSensitive.length));
+  const compiled = [...required, ...pickedSensitive, ...pickedOrdinary];
   if (!compiled.length) { tree.delete(); return { source, regions: 0, functions: [], configurations: [] }; }
   const replacements = compiled.map((fn, index) => ({ fn, region: buildRegion(fn, rng, index) }));
   let output = source;
