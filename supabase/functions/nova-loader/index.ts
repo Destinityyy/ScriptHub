@@ -122,27 +122,59 @@ async function rpcRow(client: any, name: string, params: Record<string, unknown>
   if (error) throw new Error(error.message);
   return Array.isArray(data) ? data[0] : data;
 }
+async function logDeliveryFailure(admin: any, req: Request, url: URL | null, parts: string[], message: string) {
+  // Best-effort failure telemetry: a raised error rolls back any in-DB
+  // insert, so FAILED attempts are recorded here instead of in the RPCs.
+  // This must never throw and never alter the client response.
+  try {
+    if (message === "LOADER_NOT_FOUND" || message === "METHOD_NOT_ALLOWED" || message === "DELIVERY_FAILED") return;
+    let slug: string | null = null;
+    let sessionId: string | null = null;
+    if (parts[0] === "session" || parts[0] === "payload") {
+      if (parts[1] && /^[0-9a-f-]{36}$/i.test(parts[1])) sessionId = parts[1];
+    } else if (parts.length >= 1 && parts[0]) {
+      const clean = parts[0].replace(/\.lua$/, "");
+      if (clean && clean.length <= 128) slug = clean;
+    }
+    if (!slug && !sessionId) return;
+    const deviceId = url?.searchParams.get("device_id") || req.headers.get("x-device-id") || null;
+    await admin.rpc("nova_log_loader_failure", {
+      p_reason: message,
+      p_loader_slug: slug,
+      p_session_id: sessionId,
+      p_device_id: deviceId,
+    });
+  } catch {
+    // Telemetry stays silent by design.
+  }
+}
 
 export default {
   fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
     if (req.method === "OPTIONS") return response("", 204);
     if (req.method !== "GET") return errorResponse(new Error("METHOD_NOT_ALLOWED"), 405);
+    let url: URL | null = null;
+    let parts: string[] = [];
     try {
-      const url = new URL(req.url);
-      const parts = routeParts(url);
+      url = new URL(req.url);
+      parts = routeParts(url);
+      // Client-consistency fingerprint: hashed at every step, verified by the
+      // database at exchange and consume. Stays null when headers are absent.
+      const requestUserAgent = req.headers.get("user-agent");
+      const uaHashHex = requestUserAgent && requestUserAgent.trim() ? await sha256Hex(requestUserAgent.trim()) : null;
 
       if (parts[0] === "session") {
         if (parts.length !== 3) throw new Error("CHALLENGE_INVALID_OR_EXPIRED");
         const sessionToken = randomSecret();
         const session = await rpcRow(ctx.supabaseAdmin, "nova_exchange_loader_challenge", {
-          p_challenge_id: parts[1], p_challenge_secret: parts[2], p_session_token_hash_hex: await sha256Hex(sessionToken),
+          p_challenge_id: parts[1], p_challenge_secret: parts[2], p_session_token_hash_hex: await sha256Hex(sessionToken), p_ua_hash_hex: uaHashHex,
         });
         return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`, true));
       }
 
       if (parts[0] === "payload") {
         if (parts.length !== 3) throw new Error("SESSION_INVALID_OR_REPLAYED");
-        const authorization = await rpcRow(ctx.supabaseAdmin, "nova_consume_execution_session", { p_session_id: parts[1], p_session_token: parts[2] });
+        const authorization = await rpcRow(ctx.supabaseAdmin, "nova_consume_execution_session", { p_session_id: parts[1], p_session_token: parts[2], p_ua_hash_hex: uaHashHex });
         // Keep old immutable v1 builds executable during rotation, while
         // refusing unknown future formats until this runtime supports them.
         if (![1, 2].includes(Number(authorization.format_version))) throw new Error("BUILD_FORMAT_UNSUPPORTED");
@@ -184,11 +216,13 @@ export default {
         p_device_id: deviceId,
         p_game_id: gameId,
         p_secret_hash_hex: await sha256Hex(challengeSecret),
+        p_ua_hash_hex: uaHashHex,
       });
       return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/session/${challenge.challenge_id}/${challengeSecret}`));
     } catch (error) {
       const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
       const status = message.includes("NOT_FOUND") ? 404 : message.includes("KEY") || message.includes("DEVICE") || message.includes("GAME") || message.includes("SESSION") || message.includes("CHALLENGE") || message.includes("AUTHORIZED") ? 403 : 400;
+      await logDeliveryFailure(ctx.supabaseAdmin, req, url, parts, message);
       return errorResponse(error, status);
     }
   }),
