@@ -4,6 +4,56 @@ import { withSupabase } from "@supabase/server";
 const BUILD_BUCKET = "nova-protected-builds";
 const PUBLIC_LOADER_ORIGIN = "https://scripthub.online/novaauth/loader";
 const encoder = new TextEncoder();
+const RBXCRYPT_API_URL = "https://rbxcrypt.cc/api/obfuscate";
+const RBXCRYPT_API_KEY_FALLBACK = "13jdw071vxrimtou9m41mbz6sl";
+const loaderObfCache = new Map<string, string>();
+function rbxcryptKey() {
+  try {
+    return Deno.env.get("RBXCRYPT_API_KEY") || RBXCRYPT_API_KEY_FALLBACK;
+  } catch {
+    return RBXCRYPT_API_KEY_FALLBACK;
+  }
+}
+function extractRbxCrypt(payload: any): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const candidates = [payload.obfuscated, payload.obfuscatedCode, payload.obfuscated_code, payload.code, payload.result, payload.data, payload.output, payload.script];
+  for (const value of candidates) {
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  if (payload.data && typeof payload.data === "object") return extractRbxCrypt(payload.data);
+  return null;
+}
+// Best-effort loader obfuscation: never break delivery. On any failure,
+// timeout, or oversized input, the original loader is served unchanged.
+async function tryRbxCryptLoader(code: string, timeoutMs = 8000): Promise<string> {
+  try {
+    if (typeof code !== "string" || !code.trim()) return code;
+    if (encoder.encode(code).byteLength > 900 * 1024) return code;
+    const cached = loaderObfCache.get(code);
+    if (cached) return cached;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(RBXCRYPT_API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, apiKey: rbxcryptKey() }),
+        signal: controller.signal,
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload || payload.error) return code;
+      const out = extractRbxCrypt(payload);
+      if (!out) return code;
+      if (loaderObfCache.size > 200) loaderObfCache.clear();
+      loaderObfCache.set(code, out);
+      return out;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return code;
+  }
+}
 
 function response(body: string, status = 200, contentType = "text/plain; charset=utf-8") {
   // Fail-closed delivery headers: never cache a one-time bootstrap/payload,
@@ -178,7 +228,7 @@ export default {
         const session = await rpcRow(ctx.supabaseAdmin, "nova_exchange_loader_challenge", {
           p_challenge_id: parts[1], p_challenge_secret: parts[2], p_session_token_hash_hex: await sha256Hex(sessionToken), p_ua_hash_hex: uaHashHex,
         });
-        return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`, true));
+        return response(await tryRbxCryptLoader(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/payload/${session.session_id}/${sessionToken}`, true)));
       }
 
       if (parts[0] === "payload") {
@@ -198,7 +248,7 @@ export default {
         // leaves the attacker with a static dump that the next key rotation,
         // HWID binding, execution limits, and killswitch contain server-side.
         const watermark = `-- NovaAuth one-time session ${String(authorization.token_id || parts[1]).slice(0, 8)}… build ${String(authorization.build_id || "").slice(0, 8)}… ${new Date().toISOString()} (unauthorized sharing violates the license; keys are single-HWID and revocable)\n`;
-        return response(watermark + wrapSessionPayload(new TextDecoder().decode(bytes)));
+        return response(await tryRbxCryptLoader(watermark + wrapSessionPayload(new TextDecoder().decode(bytes))));
       }
 
       if (parts.length < 1) throw new Error("LOADER_NOT_FOUND");
@@ -217,7 +267,7 @@ export default {
       // itself. Trailing-slash URLs must not be generated: the platform
       // serves the SPA fallback (HTML) for them instead of this function.
       if (parts.length === 1 && !url.searchParams.has("game_id")) {
-        return response(staticStub(slug));
+        return response(await tryRbxCryptLoader(staticStub(slug)));
       }
       const challengeSecret = randomSecret();
       const gameIdRaw = url.searchParams.get("game_id") || req.headers.get("x-game-id");
@@ -235,7 +285,7 @@ export default {
         p_secret_hash_hex: await sha256Hex(challengeSecret),
         p_ua_hash_hex: uaHashHex,
       });
-      return response(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/session/${challenge.challenge_id}/${challengeSecret}`));
+      return response(await tryRbxCryptLoader(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/session/${challenge.challenge_id}/${challengeSecret}`)));
     } catch (error) {
       const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
       const status = message.includes("NOT_FOUND") ? 404 : message.includes("KEY") || message.includes("DEVICE") || message.includes("GAME") || message.includes("SESSION") || message.includes("CHALLENGE") || message.includes("AUTHORIZED") ? 403 : 400;
