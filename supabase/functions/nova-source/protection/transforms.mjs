@@ -379,8 +379,10 @@ function flowJunkLocal(rng) {
   const name = rng.name("_");
   const a = rng.int(900000) + 1000;
   const b = rng.int(90000) + 100;
+  // Parenthesize negatives: `--` would start a Lua comment and corrupt output.
+  const r = a - rng.int(5000);
   return `local ${name}=${rng.pick([
-    `(${a}-${a - rng.int(5000)})`,
+    `(${a}-${r < 0 ? `(${r})` : r})`,
     `(0x${a.toString(16).toUpperCase()}+${b}-${b})`,
     `(${a}+(0*${b}))`,
   ])}`;

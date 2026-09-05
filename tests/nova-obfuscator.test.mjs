@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OBFUSCATOR_VERSION, PASS_CATALOG, PRESETS, isPresetAvailable, obfuscate, resolveOptions } from '../novaauth/obfuscator.js';
+import { OBFUSCATOR_VERSION, PASS_CATALOG, PRESETS, compatLabel, DEFAULT_COMPAT, expandCompat, isPresetAvailable, obfuscate, resolveOptions } from '../novaauth/obfuscator.js';
 
 const luau = join(tmpdir(), 'nova-luau-0734', 'luau.exe');
 const hasLuau = existsSync(luau);
@@ -136,6 +136,9 @@ test('novaauth app wires the Obfuscate tab and auto-obfuscation toggles', () => 
     'obfRunLocal',
     'obfRunServer',
     'data-obf-preset',
+    'data-obf-compat',
+    'effectiveObfOpts',
+    'expandCompat',
     'Auto-obfuscate on save',
     'Auto-publish verified builds',
     'auto-obfuscate',
@@ -146,7 +149,85 @@ test('novaauth app wires the Obfuscate tab and auto-obfuscation toggles', () => 
     assert.ok(app.includes(marker), `app.js contains ${marker}`);
   }
   const css = readFileSync(new URL('../novaauth/style.css', import.meta.url), 'utf8');
-  for (const marker of ['.obf-presets', '.obf-toggles', '.obf-editors', '.obf-stat-grid']) {
+  for (const marker of ['.obf-presets', '.obf-compat-panel', '.obf-layers', '.obf-editors', '.obf-stat-grid']) {
     assert.ok(css.includes(marker), `style.css contains ${marker}`);
   }
+  assert.ok(!app.includes('data-obf-opt'), 'per-layer toggles are gone');
+});
+
+test('compatibility dial scales layers within the preset ceiling', () => {
+  assert.equal(DEFAULT_COMPAT, 35);
+  assert.equal(compatLabel(0), 'Maximum security');
+  assert.equal(compatLabel(100), 'Maximum compatibility');
+  for (const preset of Object.keys(PRESETS)) {
+    const max = expandCompat(PRESETS[preset].options, 0);
+    const min = expandCompat(PRESETS[preset].options, 100);
+    // Ghost never gains VM/vault/envelope: preset is the ceiling.
+    if (preset === 'ghost') {
+      assert.equal(max.virtualize, false);
+      assert.equal(max.constantVault, false);
+      assert.equal(max.envelope, false);
+      assert.equal(max.controlFlow, false);
+    } else {
+      // High-security end enables the heavy layers the preset allows.
+      if (PRESETS[preset].options.virtualize) {
+        assert.equal(max.virtualize, true);
+        assert.ok(max.maxVmRegions >= 1);
+      }
+      if (PRESETS[preset].options.envelope) {
+        assert.equal(max.constantVault, true);
+        assert.equal(max.doubleEnvelope, true);
+        assert.equal(max.envelope, true);
+      }
+      assert.ok((max.junkFunctions ?? 0) >= (min.junkFunctions ?? 0));
+    }
+    // Max-compatibility end sheds runtime-dependent layers everywhere.
+    assert.equal(min.virtualize, false);
+    assert.equal(min.constantVault, false);
+    assert.equal(min.doubleEnvelope, false);
+    assert.equal(min.envelope, false);
+    assert.equal(min.controlFlow, false);
+    assert.equal(min.junkFunctions, 0);
+  }
+});
+
+test('compat builds execute identically and hide all plaintext', { skip: !hasLuau }, () => {
+  const src = 'local greeting = "hello world!"\nlocal count = 7\nprint(greeting, count + 5)';
+  const expected = execute(src);
+  for (const preset of Object.keys(PRESETS)) {
+    for (const compat of [0, 35, 100]) {
+      const build = obfuscate(src, preset, { compat, seed: `compat-${preset}-${compat}` });
+      assert.equal(execute(build.source), expected, `${preset}@${compat}`);
+      assert.doesNotMatch(build.source, /hello world!/);
+      const stripped = build.source.replaceAll('--!nova-generated-region', '');
+      assert.ok(!stripped.includes('--'), `${preset}@${compat} has no stray comments`);
+    }
+  }
+});
+
+test('constant vault round-trips strings and numbers at runtime', { skip: !hasLuau }, () => {
+  const src = 'local who = "Nova"\nlocal n = 3\nprint(who .. "-" .. (n * 7))';
+  const expected = execute(src);
+  const build = obfuscate(src, 'maximum', { compat: 10, seed: 'vault-rt' });
+  assert.ok((build.manifest.stringsVaulted ?? 0) > 0, 'strings were vaulted');
+  assert.ok((build.manifest.numbersVaulted ?? 0) > 0, 'numbers were vaulted');
+  assert.equal(execute(build.source), expected);
+  assert.doesNotMatch(build.source, /Nova/);
+});
+
+test('double envelope and magic check survive execution', { skip: !hasLuau }, () => {
+  const build = obfuscate(hello, 'maximum', { compat: 0, seed: 'dbl-env' });
+  assert.equal(build.manifest.envelopeLayers, 2);
+  assert.ok(build.manifest.passes.includes('double-envelope'));
+  assert.ok(build.manifest.passes.includes('payload-magic-check'));
+  assert.equal(execute(build.source), execute(hello));
+});
+
+test('strict VM mode only auto-picks pure arithmetic', { skip: !hasLuau }, () => {
+  const src = 'local function pure(x)\n local y = x + 1\n return y * 2\nend\nlocal function chatty(who)\n return ("hi-" .. who)\nend\nprint(pure(4), chatty("nova"))';
+  const expected = execute(src);
+  const build = obfuscate(src, 'maximum', { compat: 70, seed: 'strict-vm' });
+  assert.equal(build.manifest.vmStrict, true);
+  assert.deepEqual(build.manifest.virtualizedFunctions, ['pure']);
+  assert.equal(execute(build.source), expected);
 });

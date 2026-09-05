@@ -1,6 +1,6 @@
 import { APP_BASE_PATH, appPath } from './config.js';
 import { getLimit, getPlanDefinition, hasFeature, PLAN_DEFINITIONS } from './entitlements.js';
-import { OBFUSCATOR_VERSION, PASS_CATALOG as OBF_PASS_CATALOG, PRESETS, isPresetAvailable, obfuscate } from './obfuscator.js';
+import { OBFUSCATOR_VERSION, PASS_CATALOG as OBF_PASS_CATALOG, PRESETS, compatLabel, DEFAULT_COMPAT, expandCompat, isPresetAvailable, obfuscate } from './obfuscator.js';
 import { loaderUrl } from './config.js';
 import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getProjectAnalytics, getProjectWebhooks, getRewardGateway, getScript, getScriptDelivery, getWorkspaceStats, hasSupabaseConfig, linkDiscordIdentity, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listRewardSteps, listScriptBuilds, listScriptVersions, publishBuild, redeemPlanKey, resendVerification, revokeBuild, rewardAdminOperation, saveRewardGateway, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateProjectWebhooks, updateScript, updateScriptDelivery, updateScriptKey } from './supabase.js';
 
@@ -32,7 +32,7 @@ const paths = {
 const icon = (name, size = 18) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
 const app = document.querySelector('#nova-app');
 const publicRoutes = new Set(['sign-in', 'sign-up', 'forgot-password', 'reset-password', 'verify-email', 'oauth-callback', 'plans']);
-const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, searchOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentBuilds: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], currentWebhooks: null, createProjectOpen: false, generatedScriptKey: null, rewardProjectId: null, rewardGateway: null, rewardSteps: [], rewardStepOpen: false, obf: { input: '', output: '', preset: 'luraph', busy: false, error: '', manifest: null, seed: '', sendProjectId: '', opts: null } };
+const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, searchOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentBuilds: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], currentWebhooks: null, createProjectOpen: false, generatedScriptKey: null, rewardProjectId: null, rewardGateway: null, rewardSteps: [], rewardStepOpen: false, obf: { input: '', output: '', preset: 'luraph', busy: false, error: '', manifest: null, seed: '', sendProjectId: '', compat: 35 } };
 
 const escapeHtml = (value = '') => String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 const initials = (value = '') => String(value).trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'N';
@@ -256,13 +256,32 @@ function docsPage() { const loader='script_key = "NOVA-SCR-..."\nloadstring(game
 
 function apiPage() { return `<section class="page"><div class="page-heading"><div><p class="eyebrow">HTTP interface</p><h1>API & endpoints</h1><p class="subheading">Stable public routes backed by server-side policy enforcement.</p></div></div><div class="api-grid"><article class="panel"><span class="method get">GET</span><h2>/novaauth/loader/:id.lua</h2><p>Returns a static bootstrap that reads <code>script_key</code> at runtime, then starts the loader challenge for a short-lived execution session.</p></article><article class="panel"><span class="method get">GET</span><h2>/reward/:slug</h2><p>Renders a branded reward gateway and issues temporary access only after provider verification.</p></article><article class="panel"><span class="method post">POST</span><h2>Public validation</h2><p>Validation is intentionally performed through loader challenge/session exchange so reusable authorization secrets are not exposed.</p></article></div><article class="panel api-note"><h2>Authentication</h2><p>Dashboard calls use your Supabase user JWT. Service-only database functions are not granted to browser roles.</p></article></section>`; }
 
-function changelogPage() { const entries=[['5 Sep 2026','Obfuscator workspace','Standalone Luraph-grade obfuscation in the Obfuscate tab: AST renames, constant and string protection, control-flow transforms, optional VM virtualization, integrity tripwires, plus per-script auto-obfuscation toggles.'],['4 Sep 2026','Delivery hardening','Sealed per-build encrypted envelopes, per-request encrypted payloads, honeypot key-checks, global localization, comment stripping, and challenge velocity caps.'],['1 Sep 2026','Rewards foundation','Added branded reward gateways, Linkvertise/Work.ink/LootLabs verification, temporary keys, cooldowns, country blocks, and generous plan limits.'],['1 Sep 2026','Secure loader sessions','Added one-use challenges, short-lived execution sessions, replay protection, signed manifests, immutable builds, rollback, and killswitches.'],['31 Aug 2026','Projects and versioning','Added projects, encrypted immutable source versions, licensing modes, and script access keys.']]; return `<section class="page"><div class="page-heading"><div><p class="eyebrow">Release notes</p><h1>Changelog</h1><p class="subheading">What changed across Nova Auth.</p></div></div><div class="timeline">${entries.map(([date,title,copy])=>`<article class="panel"><time>${date}</time><span></span><div><h2>${title}</h2><p>${copy}</p></div></article>`).join('')}</div></section>`; }
+function changelogPage() { const entries=[['5 Sep 2026','Obfuscator workspace','Standalone Luraph-grade obfuscation in the Obfuscate tab: one compatibility dial over presets, runtime constant vault, double envelope with tamper check, VM virtualization, junk ballast, plus per-script auto-obfuscation toggles.'],['4 Sep 2026','Delivery hardening','Sealed per-build encrypted envelopes, per-request encrypted payloads, honeypot key-checks, global localization, comment stripping, and challenge velocity caps.'],['1 Sep 2026','Rewards foundation','Added branded reward gateways, Linkvertise/Work.ink/LootLabs verification, temporary keys, cooldowns, country blocks, and generous plan limits.'],['1 Sep 2026','Secure loader sessions','Added one-use challenges, short-lived execution sessions, replay protection, signed manifests, immutable builds, rollback, and killswitches.'],['31 Aug 2026','Projects and versioning','Added projects, encrypted immutable source versions, licensing modes, and script access keys.']]; return `<section class="page"><div class="page-heading"><div><p class="eyebrow">Release notes</p><h1>Changelog</h1><p class="subheading">What changed across Nova Auth.</p></div></div><div class="timeline">${entries.map(([date,title,copy])=>`<article class="panel"><time>${date}</time><span></span><div><h2>${title}</h2><p>${copy}</p></div></article>`).join('')}</div></section>`; }
 
 function obfPreset() { return state.obf.preset && PRESETS[state.obf.preset] ? state.obf.preset : 'luraph'; }
-function obfOpts() {
-  const defs = PRESETS[obfPreset()].options;
-  if (!state.obf.opts) state.obf.opts = { ...defs };
-  return state.obf.opts;
+function obfCompat() {
+  const raw = Number(state.obf.compat);
+  return Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : DEFAULT_COMPAT;
+}
+// Effective layers = preset ceiling scaled by the compatibility dial,
+// with VM additionally gated by the plan.
+function effectiveObfOpts() {
+  const opts = expandCompat({ ...PRESETS[obfPreset()].options }, obfCompat());
+  if (state.session && !obfCanUseVM()) { opts.virtualize = false; opts.maxVmRegions = 0; }
+  return opts;
+}
+function obfLayersPreview() {
+  const o = effectiveObfOpts();
+  const rows = [
+    ['AST renaming', o.renameLocals ? 'On' : 'Off'],
+    ['Constants', o.constantVault ? 'Runtime vault' : o.stringTable ? 'Encrypted table' : o.encryptStrings === 'split' ? 'Split + concat' : o.encryptStrings ? 'Byte escapes' : 'Off'],
+    ['Control flow', o.controlFlow ? `${Math.round((o.controlFlowIntensity || 0) * 100)}% intensity` : 'Off'],
+    ['VM virtualization', o.virtualize ? `Up to ${o.maxVmRegions}${o.vmStrict ? ' (strict)' : ''}` : (PRESETS[obfPreset()].options.virtualize ? (state.session ? 'Plan locked' : 'Off at this compat') : 'Not in preset')],
+    ['Envelope', o.doubleEnvelope ? 'Double + magic check' : o.envelope ? 'Single + magic check' : 'Off'],
+    ['Junk ballast', o.junkFunctions ? `${o.junkFunctions} decoys` : 'Off'],
+    ['Integrity + honeypots', o.integrity || o.honeypots ? 'On' : 'Off'],
+  ];
+  return `<ul class="obf-layers">${rows.map(([k, v]) => `<li><span>${k}</span><b>${escapeHtml(v)}</b></li>`).join('')}</ul>`;
 }
 function obfCanUseVM() { return hasFeature(state.entitlements || {}, 'virtualization'); }
 function obfPresetLocked(preset) {
@@ -271,14 +290,14 @@ function obfPresetLocked(preset) {
   return !isPresetAvailable(preset, state.entitlements || {});
 }
 function obfServerOptions() {
-  const opts = obfOpts();
+  const o = effectiveObfOpts();
   return {
-    virtualize: Boolean(opts.virtualize) && obfCanUseVM(),
-    maxVmRegions: Math.max(0, Math.min(10, Number(opts.maxVmRegions) || 0)),
-    controlFlow: Boolean(opts.controlFlow),
-    envelope: Boolean(opts.envelope),
-    honeypots: Boolean(opts.honeypots),
-    intensity: Math.max(0, Math.min(1, Number(opts.controlFlowIntensity) || 0)),
+    virtualize: Boolean(o.virtualize) && obfCanUseVM(),
+    maxVmRegions: Math.max(0, Math.min(10, Number(o.maxVmRegions) || 0)),
+    controlFlow: Boolean(o.controlFlow),
+    envelope: Boolean(o.envelope),
+    honeypots: Boolean(o.honeypots),
+    intensity: Math.max(0, Math.min(1, Number(o.controlFlowIntensity) || 0)),
   };
 }
 function obfStats() {
@@ -298,37 +317,24 @@ function obfStats() {
 
 function obfuscatorPage() {
   const preset = obfPreset();
-  const opts = obfOpts();
+  const compat = obfCompat();
+  const eff = effectiveObfOpts();
   const canVM = obfCanUseVM();
   const presetCards = Object.entries(PRESETS).map(([id, def]) => {
     const locked = obfPresetLocked(id);
     return `<button class="obf-preset ${preset === id ? 'selected' : ''}" data-obf-preset="${id}" ${locked ? 'disabled title="Requires a plan with virtualization"' : ''}><span><b>${escapeHtml(def.label)}${locked ? ' 🔒' : ''}</b><small>${escapeHtml(def.desc)}</small></span>${preset === id ? icon('check', 14) : ''}</button>`;
   }).join('');
-  const toggle = (key, label, hint) => `<label class="obf-toggle"><input type="checkbox" data-obf-opt="${key}" ${opts[key] ? 'checked' : ''} /><span><b>${label}</b><small>${hint}</small></span></label>`;
   const vmNote = state.session && !canVM
-    ? `<p class="empty-copy">${icon('alert', 13)} Virtualization is a paid plan feature. Luarmor and Maximum presets plus the VM toggle unlock with Basic or higher — other layers run fully on every plan.</p>`
+    ? `<p class="empty-copy">${icon('alert', 13)} Virtualization is a paid plan feature. Luarmor and Maximum presets unlock with Basic or higher — other layers run fully on every plan.</p>`
     : !state.session
       ? `<p class="empty-copy">Signed-out preview: every preset runs locally in your browser. Sign in to protect via the server pipeline and save outputs as script versions.</p>`
       : '';
   const manifest = state.obf.manifest;
   return `<section class="page obf-page"><div class="page-heading"><div><p class="eyebrow">Protection workspace</p><h1>Obfuscator</h1><p class="subheading">Standalone Luraph-grade engine v${escapeHtml(OBFUSCATOR_VERSION)} · ${OBF_PASS_CATALOG.length} passes · runs locally, nothing uploaded unless you choose server protect.</p></div><div class="heading-actions"><button class="button secondary" data-action="obf-sample">${icon('wand', 15)} Load sample</button><button class="button primary" data-action="obf-run" ${state.obf.busy ? 'disabled' : ''}>${icon('shield', 15)} ${state.obf.busy ? 'Obfuscating…' : 'Obfuscate'}</button></div></div>`
-  + `<div class="stat-grid"><article class="stat-card"><div class="stat-top"><span>AST transforms</span>${icon('wand', 15)}</div><strong>${opts.renameLocals ? 'On' : 'Off'}</strong><p>Scope-aware renames, boolean/nil rewrites</p></article><article class="stat-card"><div class="stat-top"><span>Constants</span>${icon('shield', 15)}</div><strong>${opts.encryptNumbers ? 'Locked' : 'Off'}</strong><p>Hex, binary, folded numbers · byte-escaped strings</p></article><article class="stat-card"><div class="stat-top"><span>Control flow</span>${icon('terminal', 15)}</div><strong>${opts.controlFlow ? Math.round((opts.controlFlowIntensity || 0) * 100) + '%' : 'Off'}</strong><p>Opaque predicates, junk loops, flattening</p></article><article class="stat-card"><div class="stat-top"><span>VM regions</span>${icon('check', 15)}</div><strong>${opts.virtualize && canVM ? (opts.maxVmRegions || 0) : opts.virtualize ? 'Locked' : 'Off'}</strong><p>Bytecode virtualization with integrity tripwires</p></article></div>`
-  + `<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Preset</p><h2>Protection strength</h2><p>Presets fill the toggles below. Fine-tune anything afterwards.</p></div></div><div class="obf-presets">${presetCards}</div>${vmNote}</article>`
-  + `<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Layers</p><h2>What to apply</h2><p>Every layer is semantics-preserving and fail-closed.</p></div></div><div class="obf-toggles">`
-  + toggle('renameLocals', 'AST renaming', 'Luraph-style short locals, params, loop vars')
-  + toggle('encryptNumbers', 'Number protection', 'Hex, binary, underscore layouts + additive splits')
-  + `<label class="obf-toggle"><span><b>String protection</b><small>Byte escapes, fragment concat, or encrypted table</small></span><select data-obf-opt="encryptStrings"><option value="escape" ${opts.encryptStrings === 'escape' ? 'selected' : ''}>Byte escapes</option><option value="split" ${opts.encryptStrings === 'split' ? 'selected' : ''}>Split + concat</option><option value="table" ${opts.encryptStrings === 'table' ? 'selected' : ''}>Encrypted table</option><option value="off" ${!opts.encryptStrings || opts.encryptStrings === 'off' ? 'selected' : ''}>Off</option></select></label>`
-  + toggle('stringTable', 'String table shuffle', 'Hoist literals into a shuffled local table')
-  + toggle('localizeGlobals', 'Global localization', 'Cache game, math, string, bit32 in random locals')
-  + toggle('controlFlow', 'Control-flow transforms', 'Opaque branches, junk loops, chunk wrapper')
-  + `<label class="obf-toggle"><span><b>Flow intensity</b><small>How aggressively to inject decoy flow</small></span><input type="range" min="0" max="100" value="${Math.round((opts.controlFlowIntensity || 0) * 100)}" data-obf-opt="controlFlowIntensity" /></label>`
-  + `<label class="obf-toggle ${canVM || !state.session ? '' : 'locked'}"><input type="checkbox" data-obf-opt="virtualize" ${opts.virtualize ? 'checked' : ''} ${canVM || !state.session ? '' : 'disabled'} /><span><b>VM virtualization ${canVM || !state.session ? '' : '(plan locked)'}</b><small>Compile functions to randomized bytecode regions</small></span></label>`
-  + `<label class="obf-toggle"><span><b>Max VM regions</b><small>Cap on auto-virtualized functions (0–10)</small></span><input type="number" min="0" max="10" value="${opts.maxVmRegions ?? 6}" data-obf-opt="maxVmRegions" /></label>`
-  + toggle('integrity', 'Integrity tripwires', 'Pool/code length checks, invalid-constant traps')
-  + toggle('honeypots', 'Honeypot branches', 'Dead getgenv key-check decoys for dumpers')
-  + toggle('envelope', 'Self-decoding envelope', 'Whole payload becomes one xor+base64 blob')
-  + toggle('minify', 'Minify', 'Strip comments and indentation')
-  + `</div><div class="obf-seed"><label>Build seed (optional)<input data-obf-opt="seed" value="${escapeHtml(state.obf.seed || '')}" placeholder="Empty = fresh randomness every build" autocomplete="off" /><small>Same seed + same input = identical output. The seed itself never appears in builds.</small></label></div></article>`
+  + `<div class="stat-grid"><article class="stat-card"><div class="stat-top"><span>Strength</span>${icon('wand',15)}</div><strong>${escapeHtml(PRESETS[preset].label)}</strong><p>${escapeHtml(compatLabel(compat))} · ${compat}/100 compat</p></article><article class="stat-card"><div class="stat-top"><span>Constants</span>${icon('shield',15)}</div><strong>${eff.constantVault ? 'Vault' : eff.stringTable ? 'Table' : eff.encryptStrings === 'split' ? 'Split' : eff.encryptStrings ? 'Escapes' : 'Off'}</strong><p>${eff.constantVault ? 'Runtime-encrypted, never plaintext' : 'Static literal protection'}</p></article><article class="stat-card"><div class="stat-top"><span>Control flow</span>${icon('terminal',15)}</div><strong>${eff.controlFlow ? Math.round((eff.controlFlowIntensity || 0) * 100) + '%' : 'Off'}</strong><p>Opaque predicates, junk ballast, wrappers</p></article><article class="stat-card"><div class="stat-top"><span>VM + envelope</span>${icon('check',15)}</div><strong>${eff.virtualize ? eff.maxVmRegions + ' VM' : 'No VM'}</strong><p>${eff.doubleEnvelope ? 'Double envelope + magic' : eff.envelope ? 'Single envelope + magic' : 'No envelope'}</p></article></div>`
+  + `<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Preset</p><h2>Protection strength</h2><p>Pick a strength ceiling, then tune compatibility below.</p></div></div><div class="obf-presets">${presetCards}</div>${vmNote}</article>`
+  + `<article class="panel obf-compat-panel"><div class="panel-heading"><div><p class="eyebrow">Compatibility</p><h2>One dial: compatibility vs power</h2><p>Slide left for maximum security, right for maximum compatibility with exotic runtimes. The preset stays the ceiling — the dial only scales aggressiveness.</p></div><span class="plan-badge" id="obf-compat-label">${compat} · ${escapeHtml(compatLabel(compat))}</span></div><input type="range" min="0" max="100" step="1" value="${compat}" data-obf-compat aria-label="Compatibility" /><div class="obf-scale"><span>0 · max security</span><span>50 · balanced</span><span>100 · max compatible</span></div><div id="obf-layers-preview">${obfLayersPreview()}</div><div class="obf-seed"><label>Build seed (optional)<input data-obf-seed value="${escapeHtml(state.obf.seed || '')}" placeholder="Empty = fresh randomness every build" autocomplete="off" /><small>Same seed + same input = identical output. The seed itself never appears in builds.</small></label></div></article>`
+
   + (state.obf.error ? `<div class="form-notice error">${icon('alert', 16)}<span>${escapeHtml(state.obf.error)}</span></div>` : '')
   + `<div class="obf-editors"><article class="panel"><div class="panel-heading"><div><h2>Input Luau</h2><p>Paste source or upload a .lua file. Stays in your browser.</p></div><div class="heading-actions"><label class="button secondary small file-upload">Upload<input type="file" accept=".lua,.luau,text/plain" data-action="obf-file" /></label><button class="button secondary small" data-action="obf-clear">Clear</button></div></div><textarea id="obf-input" class="source-editor" spellcheck="false" placeholder="-- Paste Luau here, e.g. print(&quot;hello world!&quot;)">${escapeHtml(state.obf.input || '')}</textarea><div class="obf-run-row"><button class="button primary" data-action="obf-run" ${state.obf.busy ? 'disabled' : ''}>${icon('wand', 15)} Obfuscate locally</button>${state.session ? `<button class="button secondary" data-action="obf-server" ${state.obf.busy ? 'disabled' : ''}>${icon('shield', 15)} Protect via server</button>` : `<button class="button secondary" data-route="sign-in">Sign in for server builds</button>`}</div><p class="empty-copy">Tip: mark hot functions with <code>--!nova-vm</code> on the line above <code>local function</code> to force virtualization; add <code>--!nova-no-vm</code> to keep a function native.</p></article>`
   + `<article class="panel"><div class="panel-heading"><div><h2>Obfuscated output</h2><p>${manifest ? `Built with ${escapeHtml(manifest.preset || manifest.pipeline || 'custom')} profile.` : 'Your protected code appears here.'}</p></div><div class="heading-actions"><button class="button secondary small" data-action="obf-copy" ${state.obf.output ? '' : 'disabled'}>${icon('copy', 14)} Copy</button><button class="button secondary small" data-action="obf-download" ${state.obf.output ? '' : 'disabled'}>Download</button></div></div><textarea id="obf-output" class="source-editor" spellcheck="false" readonly placeholder="-- Obfuscated output">${escapeHtml(state.obf.output || '')}</textarea>${obfStats()}`
@@ -336,22 +342,14 @@ function obfuscatorPage() {
   + `</article></div></section>`;
 }
 
-function obfCollectOptions() {
-  const opts = obfOpts();
-  document.querySelectorAll('[data-obf-opt]').forEach(el => {
-    const key = el.dataset.obfOpt;
-    if (key === 'seed') { state.obf.seed = el.value; return; }
-    if (el.type === 'checkbox') opts[key] = el.checked;
-    else if (el.type === 'range') opts[key === 'controlFlowIntensity' ? 'controlFlowIntensity' : key] = Number(el.value) / 100;
-    else if (el.type === 'number') opts[key] = Math.max(0, Math.min(10, Number(el.value) || 0));
-    else if (el.tagName === 'SELECT') opts[key] = el.value === 'off' ? false : el.value;
-    else opts[key] = el.value;
-  });
-  if (state.session && !obfCanUseVM()) opts.virtualize = false;
-  return opts;
+function obfCollectCompat() {
+  const slider = document.querySelector('[data-obf-compat]');
+  if (slider) state.obf.compat = Math.max(0, Math.min(100, Math.round(Number(slider.value) || DEFAULT_COMPAT)));
+  const seed = document.querySelector('[data-obf-seed]');
+  if (seed) state.obf.seed = seed.value;
 }
 async function obfRunLocal() {
-  obfCollectOptions();
+  obfCollectCompat();
   const input = document.querySelector('#obf-input')?.value ?? state.obf.input ?? '';
   state.obf.input = input;
   state.obf.error = '';
@@ -362,13 +360,11 @@ async function obfRunLocal() {
   render();
   await new Promise(resolve => setTimeout(resolve, 30));
   try {
-    const opts = { ...obfOpts(), seed: (state.obf.seed || '').trim() || undefined };
-    if (opts.encryptStrings === 'off') opts.encryptStrings = false;
-    if (state.session && !obfCanUseVM()) opts.virtualize = false;
-    const result = obfuscate(input, { ...opts });
+    const eff = effectiveObfOpts();
+    const result = obfuscate(input, { ...eff, seed: (state.obf.seed || '').trim() || undefined });
     state.obf.output = result.source;
     state.obf.manifest = { ...result.manifest, preset: obfPreset() };
-    toast(`Obfuscated with ${PRESETS[obfPreset()].label}: ${result.manifest.vmRegions} VM region(s).`);
+    toast(`Obfuscated with ${PRESETS[obfPreset()].label} · ${compatLabel(obfCompat())}: ${result.manifest.vmRegions} VM region(s).`);
   } catch (error) {
     state.obf.error = error.message || 'Obfuscation failed.';
   } finally {
@@ -378,7 +374,7 @@ async function obfRunLocal() {
   }
 }
 async function obfRunServer() {
-  obfCollectOptions();
+  obfCollectCompat();
   const input = document.querySelector('#obf-input')?.value ?? state.obf.input ?? '';
   state.obf.input = input;
   state.obf.error = '';
@@ -548,16 +544,17 @@ function bind() {
   document.querySelectorAll('[data-obf-preset]').forEach(button => button.addEventListener('click', () => {
     if (button.disabled) return;
     state.obf.preset = button.dataset.obfPreset;
-    state.obf.opts = { ...PRESETS[state.obf.preset].options };
     render();
   }));
-  document.querySelectorAll('[data-obf-opt]').forEach(el => el.addEventListener('change', () => {
-    const key = el.dataset.obfOpt;
-    obfCollectOptions();
-    render();
-    const restore = document.querySelector(`[data-obf-opt="${key}"]`);
-    if (restore && restore !== document.activeElement && (restore.tagName === 'SELECT' || restore.type === 'checkbox')) restore.focus({ preventScroll: true });
-  }));
+  document.querySelector('[data-obf-compat]')?.addEventListener('input', event => {
+    state.obf.compat = Math.max(0, Math.min(100, Math.round(Number(event.currentTarget.value) || DEFAULT_COMPAT)));
+    const label = document.querySelector('#obf-compat-label');
+    if (label) label.textContent = `${state.obf.compat} · ${compatLabel(state.obf.compat)}`;
+    const preview = document.querySelector('#obf-layers-preview');
+    if (preview) preview.innerHTML = obfLayersPreview();
+  });
+  document.querySelector('[data-obf-compat]')?.addEventListener('change', () => render());
+  document.querySelector('[data-obf-seed]')?.addEventListener('input', event => { state.obf.seed = event.currentTarget.value; });
   document.querySelector('#obf-input')?.addEventListener('input', event => { state.obf.input = event.currentTarget.value; });
   document.querySelectorAll('[data-action="obf-run"]').forEach(button => button.addEventListener('click', () => void obfRunLocal()));
   document.querySelector('[data-action="obf-server"]')?.addEventListener('click', () => void obfRunServer());

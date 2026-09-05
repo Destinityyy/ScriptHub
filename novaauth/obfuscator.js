@@ -34,10 +34,15 @@ export const PASS_CATALOG = Object.freeze([
   'string-byte-escaping',
   'string-fragment-concat',
   'string-table-shuffle',
+  'constant-vault',
+  'vault-string-encryption',
+  'vault-number-masking',
   'boolean-negation-rewrite',
   'nil-expression-rewrite',
   'opaque-predicate-branches',
+  'opaque-closure-predicates',
   'junk-loop-injection',
+  'junk-function-injection',
   'dead-branch-injection',
   'chunk-while-wrapper',
   'control-flow-flattening',
@@ -53,9 +58,12 @@ export const PASS_CATALOG = Object.freeze([
   'operand-mask-randomization',
   'handler-order-randomization',
   'dispatcher-template',
+  'vm-strict-selection',
   'region-isolation',
   'integrity-tripwires',
+  'payload-magic-check',
   'envelope-wrap',
+  'double-envelope',
   'comment-stripping',
   'syntax-aware-minification',
   'output-parse-validation',
@@ -118,6 +126,53 @@ export const PRESETS = Object.freeze({
 });
 
 export const DEFAULT_OPTIONS = Object.freeze({ ...PRESETS.luraph.options });
+
+export const DEFAULT_COMPAT = 35;
+
+// One-dimensional compatibility dial: 100 = maximum compatibility (least
+// aggressive, safest on exotic runtimes), 0 = maximum security (every layer
+// at full power). The preset is the ceiling — compatibility only scales
+// aggressiveness within what the preset allows.
+export function compatLabel(compat) {
+  const c = Math.max(0, Math.min(100, Number(compat) || 0));
+  if (c >= 90) return 'Maximum compatibility';
+  if (c >= 61) return 'High compatibility';
+  if (c >= 36) return 'Balanced';
+  if (c >= 11) return 'High security';
+  return 'Maximum security';
+}
+
+export function expandCompat(base, compat) {
+  const c = Math.max(0, Math.min(100, Number(compat) || 0));
+  const sec = 1 - c / 100;
+  const o = { ...base };
+  delete o.compat;
+  const stringsOn = Boolean(o.encryptStrings && o.encryptStrings !== 'off' && o.encryptStrings !== false);
+  if (stringsOn) {
+    if (c >= 90) o.encryptStrings = 'escape';
+    else if (c >= 75 && o.encryptStrings === 'table') o.encryptStrings = 'split';
+  }
+  const vaultOn = Boolean(stringsOn && c <= 60 && base.envelope);
+  o.constantVault = vaultOn;
+  o.stringTable = Boolean(base.stringTable) && c < 75 && !vaultOn;
+  o.localizeGlobals = Boolean(base.localizeGlobals);
+  o.controlFlow = Boolean(base.controlFlow) && c <= 85;
+  o.controlFlowIntensity = o.controlFlow ? (Number(base.controlFlowIntensity) || 0) * (0.3 + 0.7 * sec) : 0;
+  o.virtualize = Boolean(base.virtualize) && c < 85;
+  const maxBase = Number(base.maxVmRegions) || 0;
+  o.maxVmRegions = !o.virtualize ? 0 : Math.max(1, Math.round(maxBase * (c < 25 ? 1 : c < 60 ? 0.6 : 0.3)));
+  o.vmStrict = o.virtualize && c >= 60;
+  o.integrity = Boolean(base.integrity);
+  o.honeypots = Boolean(base.honeypots);
+  o.envelope = Boolean(base.envelope) && c < 90;
+  o.doubleEnvelope = Boolean(base.envelope) && c < 20;
+  o.junkFunctions = (base.controlFlow || base.integrity) ? Math.round(sec * 8) : 0;
+  o.minify = Boolean(base.minify);
+  o.renameLocals = Boolean(base.renameLocals);
+  o.encryptNumbers = Boolean(base.encryptNumbers);
+  o.renameMode = base.renameMode || 'luraph';
+  return o;
+}
 
 const LUAU_KEYWORDS = new Set((
   'and break do else elseif end false for function goto if in local nil not or ' +
@@ -708,17 +763,139 @@ function applyStringTable(tokens, rng, taken = new Set()) {
 }
 
 // ---------------------------------------------------------------------------
+// Constant vault: runtime-encrypted strings + masked numbers.
+// Unlike byte-escapes/folds (decodable with static analysis alone), vaulted
+// constants NEVER appear as plaintext: strings live as keystream-encrypted
+// base64 blobs decoded once at runtime (then cached), numbers as masked
+// pairs. Uses become V(i)/N(i) calls, which are opaque `other` tokens, so no
+// later stage can re-fold their indices.
+// ---------------------------------------------------------------------------
+function vaultEncryptBytes(bytes, entryIndex, kb, sb) {
+  const out = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    out[i] = (bytes[i] ^ ((kb + i * 31 + sb + entryIndex * 131) & 0xff)) >>> 0;
+  }
+  return bytesToB64(out);
+}
+
+function applyConstantVault(tokens, rng, taken = new Set()) {
+  const strings = [];
+  const numbers = [];
+  const seenS = new Map();
+  const seenN = new Map();
+  for (const t of tokens) {
+    if (t.type === 'string') {
+      if (t.value.startsWith('[[') || /^\[=+\[/.test(t.value)) continue;
+      const bytes = decodeShortString(t.value);
+      if (!bytes) continue;
+      if (!seenS.has(t.value)) {
+        seenS.set(t.value, strings.length);
+        strings.push({ bytes });
+      }
+    } else if (t.type === 'number') {
+      const clean = t.value.replaceAll('_', '');
+      if (!/^-?(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)$/.test(clean)) continue;
+      const value = Number(clean);
+      if (!Number.isSafeInteger(value) || Math.abs(value) > 1_000_000_000) continue;
+      if (!seenN.has(clean)) {
+        seenN.set(clean, numbers.length);
+        numbers.push({ value });
+      }
+    }
+  }
+  if (!strings.length && !numbers.length) return { tokens, strings: 0, numbers: 0 };
+  const vName = freshName(rng, taken, 'luraph');
+  const nName = freshName(rng, taken, 'luraph');
+  const dName = freshName(rng, taken, 'luraph');
+  const bName = freshName(rng, taken, 'luraph');
+  const sName = freshName(rng, taken, 'luraph');
+  const cName = freshName(rng, taken, 'luraph');
+  const mName = freshName(rng, taken, 'luraph');
+  const kb = rng.int(250) + 1;
+  const sb = rng.int(250) + 1;
+  const encStrings = strings.map((entry, idx) => `'${vaultEncryptBytes(entry.bytes, idx, kb, sb)}'`);
+  const masked = numbers.map((entry) => {
+    const mask = rng.int(1_000_000) + 7;
+    return `{${entry.value + mask},${mask}}`;
+  });
+  const n = () => freshName(rng, taken, 'luraph');
+  const I = n(), A = n(), C = n(), D = n(), E = n(), Vv = n(), O = n(), Nn = n(), P = n(), R = n(), J = n();
+  const cacheN = n();
+  const alphaN = n();
+  const padN = n();
+  const totN = n();
+  // Compact base64 reader (byte array + count), then keystream decoder.
+  // NOTE: the alphabet lives in a local — `'lit':method()` is a syntax error
+  // in Luau, so the map must index a variable, never the literal.
+  const b64alphabet = `'${B64}'`;
+  const stub =
+    `local ${bName}={${encStrings.join(',')}};` +
+    `local ${sName}={${masked.join(',')}};` +
+    `local ${alphaN}=${b64alphabet};` +
+    `local ${mName}={};for ${I}=1,64 do ${mName}[${alphaN}:sub(${I},${I})]=${I}-1 end;` +
+    `local function ${dName}(${A},${C}) local ${O}={};local ${Nn}=0;local ${P}=1;` +
+    `local ${padN}=0;if ${A}:sub(-1,-1)=="=" then ${padN}=${padN}+1 end;if ${A}:sub(-2,-2)=="=" then ${padN}=${padN}+1 end;` +
+    `local ${totN}=(#${A}/4)*3-${padN};` +
+    `while ${P}<=#${A} do ` +
+    `local ${D}=${mName}[${A}:sub(${P},${P})] or 0;` +
+    `local ${E}=${mName}[${A}:sub(${P}+1,${P}+1)] or 0;` +
+    `local ${Vv}=${mName}[${A}:sub(${P}+2,${P}+2)] or 0;` +
+    `local ${R}=${mName}[${A}:sub(${P}+3,${P}+3)] or 0;` +
+    `local ${J}=${D}*262144+${E}*4096+${Vv}*64+${R};` +
+    `${Nn}=${Nn}+1;${O}[${Nn}]=math.floor(${J}/65536);` +
+    `${Nn}=${Nn}+1;${O}[${Nn}]=math.floor(${J}/256)%256;` +
+    `${Nn}=${Nn}+1;${O}[${Nn}]=${J}%256;${P}=${P}+4 end;` +
+    `local ${R}={};for ${J}=1,${totN} do ${R}[${J}]=string.char(bit32.bxor(${O}[${J}],((${kb}+((${J}-1)*31)+${sb}+(${C}*131))%256))) end;` +
+    `return table.concat(${R}) end;` +
+    `local ${cName}={};` +
+    `local function ${vName}(${I}) local ${A}=${cName}[${I}];if ${A}~=nil then return ${A} end;${A}=${dName}(${bName}[${I}],${I}-1);${cName}[${I}]=${A};return ${A} end;` +
+    `local ${cacheN}={};` +
+    `local function ${nName}(${I}) local ${A}=${cacheN}[${I}];if ${A}~=nil then return ${A} end;${A}=${sName}[${I}][1]-${sName}[${I}][2];${cacheN}[${I}]=${A};return ${A} end;`;
+  for (const t of tokens) {
+    if (t.type === 'string' && seenS.has(t.value)) {
+      t.type = 'other';
+      t.value = `${vName}(${seenS.get(t.value) + 1})`;
+    } else if (t.type === 'number') {
+      const clean = t.value.replaceAll('_', '');
+      if (seenN.has(clean)) {
+        t.type = 'other';
+        t.value = `${nName}(${seenN.get(clean) + 1})`;
+      } else if (seenN.has(t.value)) {
+        t.type = 'other';
+        t.value = `${nName}(${seenN.get(t.value) + 1})`;
+      }
+    }
+  }
+  const stubToken = { type: 'other', value: stub, start: -1, end: -1 };
+  let at = 0;
+  while (at < tokens.length && (tokens[at].type === 'comment' || tokens[at].type === 'space')) at++;
+  tokens.splice(at, 0, stubToken);
+  return { tokens, strings: strings.length, numbers: numbers.length };
+}
+
+// ---------------------------------------------------------------------------
 // Control-flow transformations (no reordering — wrap + inject only)
 // ---------------------------------------------------------------------------
-function opaqueTrue(rng) {
+function opaqueTrue(rng, seen = null) {
   const a = rng.int(900000) + 100000;
   const b = rng.int(90000) + 1000;
-  const style = rng.int(4);
+  const style = rng.int(6);
+  if (seen) seen.add(style);
   switch (style) {
     case 0: return `((${a}+${b})==${a + b})`;
     case 1: return `((${a}-${b})~=0 or (${b}*2==${b * 2}))`;
     case 2: return `((0x${(a % 65535).toString(16).toUpperCase()}+${b})>${a % 65535})`;
-    default: return `((${(a % 997)}*${(b % 89)})==${(a % 997) * (b % 89)})`;
+    case 3: return `((${(a % 997)}*${(b % 89)})==${(a % 997) * (b % 89)})`;
+    case 4: {
+      // Closure-indirected: a static folder must inline the call to fold it.
+      const v = a % 997;
+      return `((function() return ${v} end)()==${v})`;
+    }
+    default: {
+      // Length-based: hides the constant behind a string metric.
+      const len = 3 + rng.int(7);
+      return `(#${byteEscape(new TextEncoder().encode('a'.repeat(len)))}==${len})`;
+    }
   }
 }
 
@@ -736,8 +913,11 @@ function junkLocal(rng, taken = new Set()) {
   const name = freshName(rng, taken, 'luraph');
   const a = rng.int(900000) + 1000;
   const b = rng.int(90000) + 100;
+  // NOTE: `a - r` may go negative — a parenthesized negative avoids emitting
+  // `--`, which would start a Lua comment and corrupt the chunk.
+  const r = a - rng.int(5000);
   const expr = rng.pick([
-    `(${a}-${a - (rng.int(5000))})`,
+    `(${a}-${r < 0 ? `(${r})` : r})`,
     `(0x${a.toString(16).toUpperCase()}+${b}-${b})`,
     `(0b${(a % 1023).toString(2)}+${a - (a % 1023)})`,
     `(${a}+(0*${b}))`,
@@ -814,6 +994,7 @@ function isWrappableStatement(line) {
 
 function applyControlFlow(source, rng, intensity, taken = new Set()) {
   const applied = new Set();
+  const styles = new Set();
   let out = source;
   // 1) Opaque-predicate wraps on simple statements (bounded count).
   const lines = out.split('\n');
@@ -823,7 +1004,7 @@ function applyControlFlow(source, rng, intensity, taken = new Set()) {
     if (wrapped >= budget || !isWrappableStatement(line)) return line;
     if (rng.int(100) >= Math.floor(intensity * 100)) return line;
     const indent = (line.match(/^[ \t]*/) || [''])[0];
-    const cond = opaqueTrue(rng);
+    const cond = opaqueTrue(rng, styles);
     wrapped++;
     applied.add('opaque-predicate-branches');
     return `${indent}if ${cond} then ${line.trim()} end`;
@@ -848,8 +1029,8 @@ function applyControlFlow(source, rng, intensity, taken = new Set()) {
       if (bounds.depthAt[pos] !== 0) continue;
       // Never split a region marker from its function line.
       if (pos > 0 && /--!nova-generated-region/.test(parts[pos - 1] || '')) continue;
-      // `return` must stay last in its block — nothing may follow it.
-      if (/^return\b/.test(prevSignificantLine(pos))) continue;
+      // `return`/`break`/`continue` must stay last in their block.
+      if (/^(return|break|continue)\b/.test(prevSignificantLine(pos))) continue;
       insertAt.add(pos);
     }
     const merged = [];
@@ -875,7 +1056,7 @@ function applyControlFlow(source, rng, intensity, taken = new Set()) {
   const nonEmpty = out.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('--'));
   const endsWithReturn = nonEmpty.length > 0 && /^return\b/.test(nonEmpty[nonEmpty.length - 1]);
   if (intensity >= 0.5 && !endsWithReturn && rng.bool()) {
-    const cond = opaqueTrue(rng);
+    const cond = opaqueTrue(rng, styles);
     out = `while ${cond} do\n${out}\nbreak\nend`;
     applied.add('control-flow-flattening');
   } else if (intensity >= 0.5) {
@@ -883,7 +1064,87 @@ function applyControlFlow(source, rng, intensity, taken = new Set()) {
     applied.add('control-flow-flattening');
   }
   if (intensity >= 0.5) applied.add('chunk-while-wrapper');
+  if (styles.has(4) || styles.has(5)) applied.add('opaque-closure-predicates');
   return { source: out, applied: [...applied] };
+}
+
+// ---------------------------------------------------------------------------
+// Junk explosion: dead side-effect-free functions + literal tables that are
+// never referenced. Pure static-analysis ballast: every decoy parses and
+// defines cleanly, but nothing ever calls them.
+// ---------------------------------------------------------------------------
+function junkDeadFunction(rng, taken) {
+  const name = freshName(rng, taken, 'luraph');
+  const params = [];
+  const paramCount = rng.int(3);
+  for (let i = 0; i < paramCount; i++) params.push(freshName(rng, taken, 'luraph'));
+  const lines = [];
+  const locs = [];
+  const bodyCount = 1 + rng.int(2);
+  for (let i = 0; i < bodyCount; i++) {
+    const lname = freshName(rng, taken, 'luraph');
+    const a = rng.int(900000) + 1000;
+    const b = rng.int(90000) + 100;
+    // Parenthesize negatives: `--` would start a Lua comment.
+    const r = a - (rng.int(5000) + 1);
+    locs.push(lname);
+    lines.push(`local ${lname}=${rng.pick([
+      `(${a}-${r < 0 ? `(${r})` : r})`,
+      `(0x${a.toString(16).toUpperCase()}+${b}-${b})`,
+      `(${a}+(0*${b}))`,
+    ])}`);
+  }
+  if (locs.length >= 2 && rng.bool()) {
+    lines.push(`return ${locs[0]}+${locs[1]}`);
+  } else if (locs.length) {
+    lines.push(`return ${locs[0]}`);
+  } else {
+    lines.push(`return ${rng.int(900000)}`);
+  }
+  return `local function ${name}(${params.join(',')}) ${lines.join(';')} end`;
+}
+
+function junkDeadTable(rng, taken) {
+  const name = freshName(rng, taken, 'luraph');
+  const items = [];
+  const count = 2 + rng.int(4);
+  for (let i = 0; i < count; i++) {
+    items.push(rng.bool() ? String(rng.int(900000)) : (rng.bool() ? 'true' : 'false'));
+  }
+  return `local ${name}={${items.join(',')}}`;
+}
+
+function applyJunkExplosion(source, rng, taken = new Set(), count = 0) {
+  if (!count || count <= 0) return { source, injected: 0 };
+  const bounds = lineBoundaryDepths(source);
+  const parts = bounds.lines;
+  const prevSignificantLine = (idx) => {
+    for (let i = idx - 1; i >= 0; i--) {
+      const t = parts[i].trim();
+      if (t && !t.startsWith('--')) return t;
+    }
+    return '';
+  };
+  const insertAt = new Set();
+  let guard = 0;
+  const want = Math.max(0, Math.min(24, Math.floor(count)));
+  while (insertAt.size < want && guard++ < want * 40 + 40) {
+    const pos = rng.int(parts.length + 1);
+    if (bounds.depthAt[pos] !== 0) continue;
+    if (pos > 0 && /--!nova-generated-region/.test(parts[pos - 1] || '')) continue;
+    // `return`/`break`/`continue` must stay last in their block.
+    if (/^(return|break|continue)\b/.test(prevSignificantLine(pos))) continue;
+    insertAt.add(pos);
+  }
+  if (!insertAt.size) return { source, injected: 0 };
+  const merged = [];
+  for (let index = 0; index <= parts.length; index++) {
+    if (insertAt.has(index)) {
+      merged.push(rng.bool() ? junkDeadFunction(rng, taken) : junkDeadTable(rng, taken));
+    }
+    if (index < parts.length) merged.push(parts[index]);
+  }
+  return { source: merged.join('\n'), injected: insertAt.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -966,9 +1227,12 @@ function bytesToB64(bytes) {
   return btoa(raw);
 }
 
-function envelopeWrap(source, rng, taken = new Set()) {
+const ENVELOPE_MAGIC = [78, 111, 118, 97]; // 'Nova'
+
+function envelopeWrap(source, rng, taken = new Set(), magic = false) {
   const key = Array.from({ length: 16 }, () => rng.int(256));
-  const raw = new TextEncoder().encode(source);
+  const body = new TextEncoder().encode(source);
+  const raw = magic ? Uint8Array.from([...ENVELOPE_MAGIC, ...body]) : body;
   const encoded = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) encoded[i] = (raw[i] ^ key[i % 16] ^ ((i * 31) & 0xff)) >>> 0;
   const blob = bytesToB64(encoded);
@@ -997,7 +1261,10 @@ function envelopeWrap(source, rng, taken = new Set()) {
     `${P}=${P}+4 end ` +
     `local ${S}={} ` +
     `for ${I}=1,${L} do ${S}[${I}]=string.char(bit32.bxor(bit32.bxor(${O}[${I}],${K}[(((${I}-1)%16)+1)]),(((${I}-1)*31)%256))) end ` +
-    `return (assert(loadstring(table.concat(${S}))))()`;
+    (magic
+      ? `if ${S}[1]:byte()~=${ENVELOPE_MAGIC[0]} or ${S}[2]:byte()~=${ENVELOPE_MAGIC[1]} or ${S}[3]:byte()~=${ENVELOPE_MAGIC[2]} or ${S}[4]:byte()~=${ENVELOPE_MAGIC[3]} then error("invalid protected payload") end ` +
+        `return (assert(loadstring(table.concat(${S},"",5))))()`
+      : `return (assert(loadstring(table.concat(${S}))))()`);
   return { source: stub, blobBytes: blob.length };
 }
 
@@ -1392,12 +1659,16 @@ function buildVmRegion(compiled, rng, regionIndex, taken = new Set()) {
   const out = freshName(rng, taken, 'luraph');
   const outNil = freshName(rng, taken, 'luraph');
   const index = freshName(rng, taken, 'luraph');
+  // The tag local MUST be generated: a hardcoded name could equal the
+  // decoder param (or any other local), silently changing which binding the
+  // pool reads resolve to after renaming.
+  const tag = freshName(rng, taken, 'luraph');
   const decoder =
-    `local function ${names.decode}(${entry}) local t=${entry}[1];` +
-    `if t==${tags.number} then return ${entry}[2]-${entry}[3] ` +
-    `elseif t==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return table.concat(${out}) ` +
-    `elseif t==${tags.global} then local ${outNil}={};for ${index}=1,#${entry}[2] do ${outNil}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return _G[table.concat(${outNil})] ` +
-    `elseif t==${tags.tru} then return true elseif t==${tags.fals} then return false elseif t==${tags.nil} then return nil end;` +
+    `local function ${names.decode}(${entry}) local ${tag}=${entry}[1];` +
+    `if ${tag}==${tags.number} then return ${entry}[2]-${entry}[3] ` +
+    `elseif ${tag}==${tags.string} then local ${out}={};for ${index}=1,#${entry}[2] do ${out}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return table.concat(${out}) ` +
+    `elseif ${tag}==${tags.global} then local ${outNil}={};for ${index}=1,#${entry}[2] do ${outNil}[${index}]=string.char(bit32.bxor(${entry}[2][${index}],((${entry}[3]+((${index}-1)*31)+${entry}[4])%256))) end;return _G[table.concat(${outNil})] ` +
+    `elseif ${tag}==${tags.tru} then return true elseif ${tag}==${tags.fals} then return false elseif ${tag}==${tags.nil} then return nil end;` +
     `error("invalid protected constant") end`;
   let dispatch;
   if (template === 'map') {
@@ -1439,7 +1710,7 @@ function buildVmRegion(compiled, rng, regionIndex, taken = new Set()) {
   };
 }
 
-function applyVirtualization(source, rng, maxRegions, explicitOnly, taken = new Set()) {
+function applyVirtualization(source, rng, maxRegions, explicitOnly, taken = new Set(), strict = false) {
   const annotated = [];
   const re = /--!nova-vm[^\n]*\nlocal\s+function\s+([A-Za-z_][A-Za-z0-9_]*)/g;
   let m;
@@ -1478,6 +1749,19 @@ function applyVirtualization(source, rng, maxRegions, explicitOnly, taken = new 
     if (required.length) throw new Error('VM_COMPILATION_FAILED');
     return { source, regions: 0, functions: [], configurations: [] };
   }
+  if (strict) {
+    // High-compatibility mode: automatic picks are restricted to pure
+    // arithmetic (no calls, no field access, no string/global constants).
+    // Explicit --!nova-vm requirements still compile fully.
+    const reqNames = new Set(required.map((c) => c.name));
+    for (let i = compiled.length - 1; i >= 0; i--) {
+      if (reqNames.has(compiled[i].candidate.name)) continue;
+      const ops = new Set(compiled[i].fn.ir.map((x) => x.op));
+      const stringy = compiled[i].fn.constants.some((c) => c.t === 's' || c.t === 'g');
+      if (ops.has('CALL') || ops.has('GETFIELD') || stringy) compiled.splice(i, 1);
+    }
+    if (!compiled.length) return { source, regions: 0, functions: [], configurations: [], strictFiltered: true };
+  }
   const regions = compiled.map(({ fn }, idx) => ({ fn, region: buildVmRegion(fn, rng, idx, taken), candidate: compiled[idx].candidate }));
   let output = source;
   for (const r of [...regions].sort((a, b) => b.candidate.start - a.candidate.start)) {
@@ -1507,7 +1791,16 @@ export function resolveOptions(presetOrOptions, overrides = {}) {
 }
 
 export function obfuscate(source, presetOrOptions, maybeOverrides) {
-  const options = resolveOptions(presetOrOptions, maybeOverrides);
+  let options = resolveOptions(presetOrOptions, maybeOverrides);
+  let compat = null;
+  if (options.compat !== undefined && options.compat !== null && options.compat !== '') {
+    compat = Math.max(0, Math.min(100, Number(options.compat)));
+    const ceiling = typeof presetOrOptions === 'string' && PRESETS[presetOrOptions]
+      ? { ...PRESETS[presetOrOptions].options }
+      : { ...options };
+    delete ceiling.compat;
+    options = { ...expandCompat(ceiling, compat), seed: options.seed };
+  }
   if (typeof source !== 'string' || !source.trim()) throw new Error('SOURCE_REQUIRED');
   const byteLength = new TextEncoder().encode(source).byteLength;
   if (byteLength > MAX_INPUT_BYTES) throw new Error('PROTECTION_INPUT_LIMIT_EXCEEDED');
@@ -1531,16 +1824,20 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
   let stringsTransformed = 0;
   let numbersTransformed = 0;
   let commentsStripped = 0;
+  let stringsVaulted = 0;
+  let numbersVaulted = 0;
+  let junkInjected = 0;
 
   // Stage 1: VM first (operates on clean source, like the server pipeline which
   // virtualizes right after renaming — here we virtualize before renames so the
   // generated VM regions keep their randomized internals intact).
   if (options.virtualize && (options.maxVmRegions ?? 0) > 0) {
-    const vm = applyVirtualization(current, rng, options.maxVmRegions, false, taken);
+    const vm = applyVirtualization(current, rng, options.maxVmRegions, false, taken, options.vmStrict === true);
     current = vm.source;
     vmRegions = vm.regions;
     virtualizedFunctions = vm.functions;
     regionConfigurations = vm.configurations;
+    if (options.vmStrict === true) applied.add('vm-strict-selection');
     if (vmRegions > 0) {
       ['constant-pool-permutation', 'constant-number-masking', 'constant-string-xor-layout',
         'ir-lowering', 'ir-stack-verification', 'slot-remapping', 'opcode-permutation',
@@ -1573,23 +1870,38 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
         applied.add('parameter-renaming');
       }
     }
-    // Literals
+    // Literals: the constant vault (runtime-encrypted) supersedes inline
+    // folding when enabled — vaulted literals become V()/N() calls that later
+    // stages cannot see into. Otherwise fall back to inline transforms.
+    const doVault = options.constantVault === true;
     const stringMode = options.encryptStrings === true ? 'split'
       : options.encryptStrings === 'table' ? 'table'
         : options.encryptStrings === 'escape' ? 'escape'
           : options.encryptStrings === 'split' ? 'split' : null;
-    const doTable = options.stringTable && stringMode === 'table';
-    if (options.encryptNumbers || stringMode) {
+    const doTable = options.stringTable && stringMode === 'table' && !doVault;
+    if (doVault) {
+      const res = applyConstantVault(tokens, rng, taken);
+      tokens = res.tokens;
+      stringsVaulted = res.strings;
+      numbersVaulted = res.numbers;
+      stringsTransformed += res.strings;
+      numbersTransformed += res.numbers;
+      if (res.strings) { applied.add('constant-vault'); applied.add('vault-string-encryption'); }
+      if (res.numbers) { applied.add('constant-vault'); applied.add('vault-number-masking'); }
+    }
+    if (options.encryptNumbers || stringMode || doVault) {
+      let foldedNumbers = false;
+      let foldedStrings = false;
       for (const t of tokens) {
-        if (t.type === 'number' && options.encryptNumbers) {
+        if (t.type === 'number' && options.encryptNumbers && !doVault) {
           // Never touch numbers inside generated VM regions (pool masks).
           const v = luraphNumberVariant(t.value, rng);
-          if (v) { t.value = v; numbersTransformed++; }
-        } else if (t.type === 'string' && stringMode && !doTable) {
+          if (v) { t.value = v; numbersTransformed++; foldedNumbers = true; }
+        } else if (t.type === 'string' && stringMode && !doTable && !doVault) {
           // Skip long-bracket strings (may hold significant newlines).
           if (t.value.startsWith('[[') || /^\[=+\[/.test(t.value)) continue;
           const v = luraphStringVariant(t.value, rng, stringMode);
-          if (v) { t.type = 'other'; t.value = v; stringsTransformed++; }
+          if (v) { t.type = 'other'; t.value = v; stringsTransformed++; foldedStrings = true; }
         } else if (t.type === 'keyword' && t.value === 'true' && rng.int(3) === 0) {
           t.type = 'other'; t.value = '(not false)'; applied.add('boolean-negation-rewrite');
         } else if (t.type === 'keyword' && t.value === 'false' && rng.int(3) === 0) {
@@ -1598,14 +1910,14 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
           t.type = 'other'; t.value = '(function() return nil end)()'; applied.add('nil-expression-rewrite');
         }
       }
-      if (numbersTransformed) {
+      if (foldedNumbers) {
         applied.add('decimal-additive-splitting');
         applied.add('decimal-subtractive-splitting');
         applied.add('hex-literal-layout');
         applied.add('binary-literal-layout');
         applied.add('underscore-literal-layout');
       }
-      if (stringsTransformed) {
+      if (foldedStrings) {
         applied.add('string-byte-escaping');
         if (stringMode === 'split' || stringMode === 'table') applied.add('string-fragment-concat');
       }
@@ -1637,6 +1949,15 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
     if (!balancedEnough(current)) throw new Error('LUAU_PARSE_FAILED: control-flow stage corrupted source');
   }
 
+  // Stage 3b: junk explosion (dead side-effect-free ballast).
+  if ((options.junkFunctions ?? 0) > 0) {
+    const res = applyJunkExplosion(current, rng, taken, options.junkFunctions);
+    current = res.source;
+    junkInjected = res.injected;
+    if (res.injected > 0) applied.add('junk-function-injection');
+    if (!balancedEnough(current)) throw new Error('LUAU_PARSE_FAILED: junk stage corrupted source');
+  }
+
   // Stage 4: minify (strip comments, dedent).
   if (options.minify) {
     const res = minifySource(current);
@@ -1655,19 +1976,33 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
   }
 
   // Stage 6: envelope (whole payload becomes one blob + randomized decoder).
+  // Tamper-evident magic header is always verified when enveloped; at the
+  // lowest compatibility the envelope is applied twice (blob of a blob).
   let enveloped = false;
+  let envelopeLayers = 0;
   if (options.envelope) {
-    const res = envelopeWrap(current, rng, taken);
-    current = `--!nova-generated-region(regions=${vmRegions})\n${res.source}`;
-    enveloped = true;
+    const first = envelopeWrap(current, rng, taken, true);
     applied.add('envelope-wrap');
+    applied.add('payload-magic-check');
+    if (options.doubleEnvelope === true) {
+      const second = envelopeWrap(first.source, rng, taken, true);
+      current = `--!nova-generated-region(regions=${vmRegions})\n${second.source}`;
+      applied.add('double-envelope');
+      envelopeLayers = 2;
+    } else {
+      current = `--!nova-generated-region(regions=${vmRegions})\n${first.source}`;
+      envelopeLayers = 1;
+    }
+    enveloped = true;
   } else if (vmRegions > 0 && !current.includes('nova-generated-region')) {
     current = `--!nova-generated-region(regions=${vmRegions})\n${current}`;
   }
 
-  // Stage 7: localize the envelope stub too (its math/string/table/bit32
-  // landmarks would otherwise survive as grep anchors).
-  if (options.localizeGlobals && enveloped) {
+  // Stage 7: localize generated stubs too (their math/string/table/bit32
+  // landmarks would otherwise survive as grep anchors). Runs whenever the
+  // output carries generated code: enveloped stubs and/or the vault stub.
+  const vaulted = stringsVaulted + numbersVaulted > 0;
+  if (options.localizeGlobals && (enveloped || vaulted)) {
     const tokens = tokenize(current);
     for (const t of tokens) {
       if (t.type === 'ident') taken.add(t.value);
@@ -1686,6 +2021,7 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
       pipeline: 'nova-standalone-3',
       version: OBFUSCATOR_VERSION,
       preset: typeof presetOrOptions === 'string' ? presetOrOptions : 'custom',
+      compat,
       options: { ...options, seed: options.seed ? '[redacted]' : undefined },
       seedCommitment: rng.commitment,
       inputHash,
@@ -1697,13 +2033,18 @@ export function obfuscate(source, presetOrOptions, maybeOverrides) {
       renamedSymbols: renamedCount,
       numbersTransformed,
       stringsTransformed,
+      stringsVaulted,
+      numbersVaulted,
+      junkFunctions: junkInjected,
       localizedGlobals,
       vmRegions,
+      vmStrict: Boolean(options.vmStrict),
       virtualizedFunctions,
       regionConfigurations,
       honeypots,
       commentsStripped,
       enveloped,
+      envelopeLayers,
       elapsedMs,
     },
   };
