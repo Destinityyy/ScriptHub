@@ -2,8 +2,12 @@ export const PASS_CATALOG = [
   "parse-validation", "scope-graph", "symbol-binding", "local-identifier-renaming",
   "parameter-renaming", "decimal-additive-splitting", "decimal-subtractive-splitting",
   "decimal-double-negation", "decimal-hex-representation", "decimal-neutral-folding",
+  "luraph-numeric-folding", "binary-literal-layout", "underscore-literal-layout",
   "string-byte-escaping", "string-fragment-layout", "boolean-negation-rewrite",
-  "nil-expression-rewrite", "parenthesis-normalization", "constant-pool-permutation",
+  "nil-expression-rewrite", "parenthesis-normalization",
+  "opaque-predicate-branches", "junk-loop-injection", "dead-branch-injection",
+  "control-flow-flattening", "chunk-while-wrapper",
+  "constant-pool-permutation",
   "constant-tag-randomization", "constant-number-masking", "constant-string-xor-layout",
   "ir-lowering", "ir-stack-verification", "ir-superinstruction-fusion",
   "slot-remapping", "opcode-permutation", "opcode-mask-randomization",
@@ -171,18 +175,45 @@ export function renameFunctionLocals(tree, source, rng) {
 
 function inRanges(node, ranges) { return ranges.some((range) => node.startIndex >= range.start && node.endIndex <= range.end); }
 
+function underscoreDigits(digits, rng) {
+  if (digits.length < 4 || !rng.bool()) return digits;
+  const out = [];
+  for (let index = 0; index < digits.length; index++) {
+    out.push(digits[index]);
+    const remaining = digits.length - index - 1;
+    if (remaining > 0 && remaining % 3 === 0 && rng.bool()) out.push(rng.bool() ? "_" : "__");
+  }
+  return out.join("");
+}
+
 function integerVariant(text, rng) {
   if (!/^-?\d+$/.test(text)) return null;
   const value = Number(text);
   if (!Number.isSafeInteger(value) || Math.abs(value) > 1_000_000_000) return null;
-  const delta = rng.int(997) + 3;
-  return rng.pick([
-    `(${value + delta}-${delta})`,
-    `(${value - delta}+${delta})`,
-    `(-(-${value}))`,
-    value >= 0 ? `0x${value.toString(16)}` : `(-0x${Math.abs(value).toString(16)})`,
-    `(${value}+(0*${delta}))`,
-  ]);
+  // Luraph / WeAreDevs flavored: additive splits with large deltas
+  // (846712-846667), hex, binary, underscore layouts, neutral folds.
+  const delta = rng.bool() ? rng.int(997) + 3 : rng.int(900000) + 1000;
+  const du = underscoreDigits(String(Math.abs(delta)), rng);
+  if (value === 0 && rng.int(3) === 0) {
+    const zero = rng.int(900000) + 100000;
+    return { value: `(${zero}-${zero})`, kind: "luraph-numeric-folding" };
+  }
+  if (value === 1 && rng.int(3) === 0) {
+    const one = rng.int(900000) + 100000;
+    return { value: `(${one + 1}+-${one})`, kind: "luraph-numeric-folding" };
+  }
+  const candidates = [
+    { value: `(${value + delta}-${du})`, kind: "decimal-additive-splitting" },
+    { value: value >= 0 ? `(${value - delta}+${delta < 0 ? `(${delta})` : delta})` : `(${value + delta}-${du})`, kind: "decimal-subtractive-splitting" },
+    { value: `(-(-${value}))`, kind: "decimal-double-negation" },
+    { value: value >= 0 ? `0x${value.toString(16).toUpperCase()}` : `(-0x${Math.abs(value).toString(16).toUpperCase()})`, kind: "decimal-hex-representation" },
+    { value: value >= 0 ? `0X${underscoreDigits(value.toString(16).toUpperCase(), rng)}` : `(-0X${underscoreDigits(Math.abs(value).toString(16).toUpperCase(), rng)})`, kind: "underscore-literal-layout" },
+    { value: value >= 0 ? `0b${underscoreDigits(value.toString(2), rng)}` : `(-0b${underscoreDigits(Math.abs(value).toString(2), rng)})`, kind: "binary-literal-layout" },
+    { value: `(${value}+(0*${du}))`, kind: "decimal-neutral-folding" },
+  ];
+  const picked = rng.pick(candidates);
+  if (Math.abs(delta) > 997) return { value: picked.value, kind: "luraph-numeric-folding" };
+  return picked;
 }
 
 function stringVariant(text, rng) {
@@ -206,8 +237,8 @@ export function transformLiterals(tree, source, rng, excludedRanges = []) {
     if (inRanges(node, excludedRanges)) return;
     let value = null;
     if (node.type === "number") {
-      value = integerVariant(node.text, rng);
-      if (value) applied.add("numeric-rewrite");
+      const variant = integerVariant(node.text, rng);
+      if (variant) { value = variant.value; applied.add("numeric-rewrite"); applied.add(variant.kind); }
     } else if (node.type === "string") {
       value = stringVariant(node.text, rng);
       if (value) applied.add("string-layout");
@@ -323,6 +354,184 @@ export async function minifySource(source, parseLuau) {
 
 function luaByteEscape(text) {
   return '"' + Array.from(new TextEncoder().encode(text), (byte) => '\\' + String(byte).padStart(3, '0')).join('') + '"';
+}
+
+// --- Control-flow hardening (wrap-only + injection, never reordering) --------
+// Same safety contract as the standalone Obfuscate-tab engine: opaque
+// predicates only wrap call/assignment statements (never `local`/`return`,
+// which would re-scope or strand), junk is only inserted at depth-0 line
+// boundaries (never inside multi-line calls/tables, never after `return`,
+// never between a region marker and its function), and the whole chunk gets a
+// single-pass wrapper that keeps a trailing `return` valid. The result is
+// re-parsed by the caller; any failure falls back to the input (fail-closed).
+function flowOpaqueTrue(rng) {
+  const a = rng.int(900000) + 100000;
+  const b = rng.int(90000) + 1000;
+  return rng.pick([
+    `((${a}+${b})==${a + b})`,
+    `((${a}-${b})~=0 or (${b}*2==${b * 2}))`,
+    `((0x${(a % 65535).toString(16).toUpperCase()}+${b})>${a % 65535})`,
+    `((${(a % 997)}*${(b % 89)})==${(a % 997) * (b % 89)})`,
+  ]);
+}
+
+function flowJunkLocal(rng) {
+  const name = rng.name("_");
+  const a = rng.int(900000) + 1000;
+  const b = rng.int(90000) + 100;
+  return `local ${name}=${rng.pick([
+    `(${a}-${a - rng.int(5000)})`,
+    `(0x${a.toString(16).toUpperCase()}+${b}-${b})`,
+    `(${a}+(0*${b}))`,
+  ])}`;
+}
+
+function flowBoundaryDepths(source) {
+  // Minimal string/comment-aware bracket scan (no tree needed).
+  const lines = source.split("\n");
+  const delta = new Array(lines.length).fill(0);
+  let line = 0;
+  let i = 0;
+  const n = source.length;
+  const note = (open) => { delta[line] += open ? 1 : -1; };
+  while (i < n) {
+    const c = source[i];
+    if (c === "\n") { line++; i++; continue; }
+    if (c === "-" && source[i + 1] === "-") {
+      const longOpen = /^--\[(=*)\[/.exec(source.slice(i, i + 16));
+      if (longOpen) {
+        const close = `]${longOpen[1]}]`;
+        const end = source.indexOf(close, i + longOpen[0].length);
+        const stop = end < 0 ? n : end + close.length;
+        line += source.slice(i, stop).split("\n").length - 1;
+        i = stop;
+        continue;
+      }
+      while (i < n && source[i] !== "\n") i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i++;
+      while (i < n && source[i] !== quote && source[i] !== "\n") {
+        if (source[i] === "\\") i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    const longStr = /^\[(=*)\[/.exec(source.slice(i, i + 16));
+    if (c === "[" && longStr) {
+      const close = `]${longStr[1]}]`;
+      const end = source.indexOf(close, i + longStr[0].length);
+      const stop = end < 0 ? n : end + close.length;
+      line += source.slice(i, stop).split("\n").length - 1;
+      i = stop;
+      continue;
+    }
+    if (c === "(" || c === "{" || c === "[") note(true);
+    else if (c === ")" || c === "}" || c === "]") note(false);
+    i++;
+  }
+  const depthAt = new Array(lines.length + 1);
+  let depth = 0;
+  depthAt[0] = 0;
+  for (let index = 0; index < lines.length; index++) {
+    depth += delta[index];
+    depthAt[index + 1] = Math.max(0, depth);
+  }
+  return { lines, depthAt };
+}
+
+function flowWrappable(line) {
+  const t = line.trim();
+  if (!t || t.startsWith("--")) return false;
+  if (/^(local|return)\b/.test(t)) return false;
+  if (/^(local\s+function|function|if\b|for\b|while\b|repeat\b|until\b|else|elseif\b|end\b|do\b)/.test(t)) return false;
+  let depth = 0;
+  let inStr = null;
+  for (let index = 0; index < t.length; index++) {
+    const c = t[index];
+    if (inStr) {
+      if (c === "\\") index++;
+      else if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { inStr = c; continue; }
+    if (c === "(" || c === "{") depth++;
+    if (c === ")" || c === "}") depth--;
+    if (depth < 0) return false;
+  }
+  if (depth !== 0 || inStr) return false;
+  return /^(local\b|return\b|[A-Za-z_(].*=|[A-Za-z0-9_.:]+ *\(|print *\()/.test(t);
+}
+
+export async function controlFlowHarden(source, parseLuau, rng, intensity = 0.8) {
+  const applied = new Set();
+  let out = source;
+  try {
+    const lines = out.split("\n");
+    const budget = Math.max(0, Math.min(40, Math.floor(lines.length * intensity * 0.6)));
+    let wrapped = 0;
+    out = lines.map((line) => {
+      if (wrapped >= budget || !flowWrappable(line)) return line;
+      if (rng.int(100) >= Math.floor(intensity * 100)) return line;
+      const indent = (line.match(/^[ \t]*/) || [""])[0];
+      wrapped++;
+      applied.add("opaque-predicate-branches");
+      return `${indent}if ${flowOpaqueTrue(rng)} then ${line.trim()} end`;
+    }).join("\n");
+    const junkBudget = Math.max(0, Math.min(24, Math.floor(lines.length * intensity * 0.35)));
+    if (junkBudget > 0) {
+      const bounds = flowBoundaryDepths(out);
+      const parts = bounds.lines;
+      const prevSignificant = (idx) => {
+        for (let index = idx - 1; index >= 0; index--) {
+          const t = parts[index].trim();
+          if (t && !t.startsWith("--")) return t;
+        }
+        return "";
+      };
+      const insertAt = new Set();
+      let guard = 0;
+      while (insertAt.size < junkBudget && guard++ < junkBudget * 40 + 40) {
+        const pos = rng.int(parts.length + 1);
+        if (bounds.depthAt[pos] !== 0) continue;
+        if (pos > 0 && /--!nova-generated-region/.test(parts[pos - 1] || "")) continue;
+        if (/^return\b/.test(prevSignificant(pos))) continue;
+        insertAt.add(pos);
+      }
+      const merged = [];
+      for (let index = 0; index <= parts.length; index++) {
+        if (insertAt.has(index)) {
+          merged.push(`do ${flowJunkLocal(rng)};${flowJunkLocal(rng)} end`);
+          if (rng.bool()) {
+            merged.push(`repeat ${flowJunkLocal(rng)} until true`);
+            applied.add("junk-loop-injection");
+          } else {
+            applied.add("dead-branch-injection");
+          }
+        }
+        if (index < parts.length) merged.push(parts[index]);
+      }
+      out = merged.join("\n");
+    }
+    const nonEmpty = out.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("--"));
+    const endsWithReturn = nonEmpty.length > 0 && /^return\b/.test(nonEmpty[nonEmpty.length - 1]);
+    if (intensity >= 0.5 && !endsWithReturn && rng.bool()) {
+      out = `while ${flowOpaqueTrue(rng)} do\n${out}\nbreak\nend`;
+      applied.add("control-flow-flattening");
+    } else if (intensity >= 0.5) {
+      out = `repeat\n${out}\nuntil true`;
+      applied.add("control-flow-flattening");
+    }
+    if (intensity >= 0.5) applied.add("chunk-while-wrapper");
+    const check = await parseLuau(out);
+    check.delete();
+    return { source: out, applied: [...applied] };
+  } catch {
+    return { source, applied: [] };
+  }
 }
 
 export function honeypotBranches(rng) {

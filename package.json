@@ -7,9 +7,10 @@
   "scripts": {
     "build": "node scripts/generate-config.mjs",
     "dev": "node scripts/generate-config.mjs && npx -y serve -p 3000 .",
-    "check:novaauth": "node --check novaauth/app.js && node --check novaauth/config.js && node --check novaauth/supabase.js && node --check novaauth/entitlements.js",
+    "check:novaauth": "node --check novaauth/app.js && node --check novaauth/config.js && node --check novaauth/supabase.js && node --check novaauth/entitlements.js && node --check novaauth/obfuscator.js",
     "test:novaauth-security": "node --test tests/nova-loader-security.test.mjs",
     "test:novaauth-protection": "node --test tests/nova-protection-pipeline.test.mjs",
+    "test:novaauth-obfuscator": "node --test tests/nova-obfuscator.test.mjs",
     "db:setup": "node scripts/setup-database.mjs",
     "db:apply": "node scripts/apply-schema.mjs"
   },

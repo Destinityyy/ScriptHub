@@ -1,5 +1,6 @@
 import { APP_BASE_PATH, appPath } from './config.js';
-import { getLimit, getPlanDefinition, PLAN_DEFINITIONS } from './entitlements.js';
+import { getLimit, getPlanDefinition, hasFeature, PLAN_DEFINITIONS } from './entitlements.js';
+import { OBFUSCATOR_VERSION, PASS_CATALOG as OBF_PASS_CATALOG, PRESETS, isPresetAvailable, obfuscate } from './obfuscator.js';
 import { loaderUrl } from './config.js';
 import { createProject, deleteProject, deleteScript, generatePlanKeys, generateScriptKey, getNovaEntitlements, getNovaProfile, getProject, getProjectAnalytics, getProjectWebhooks, getRewardGateway, getScript, getScriptDelivery, getWorkspaceStats, hasSupabaseConfig, linkDiscordIdentity, listMyRedemptions, listPlanKeys, listProjectScriptKeys, listProjectScripts, listProjects, listRewardSteps, listScriptBuilds, listScriptVersions, publishBuild, redeemPlanKey, resendVerification, revokeBuild, rewardAdminOperation, saveRewardGateway, sendPasswordReset, signIn, signInWithDiscord, signUp, sourceOperation, supabase, updatePassword, updateProfilePreferences, updateProject, updateProjectWebhooks, updateScript, updateScriptDelivery, updateScriptKey } from './supabase.js';
 
@@ -31,7 +32,7 @@ const paths = {
 const icon = (name, size = 18) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.grid}</svg>`;
 const app = document.querySelector('#nova-app');
 const publicRoutes = new Set(['sign-in', 'sign-up', 'forgot-password', 'reset-password', 'verify-email', 'oauth-callback', 'plans']);
-const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, searchOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentBuilds: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], currentWebhooks: null, createProjectOpen: false, generatedScriptKey: null, rewardProjectId: null, rewardGateway: null, rewardSteps: [], rewardStepOpen: false };
+const state = { route: 'dashboard', session: null, profile: null, entitlements: null, ready: false, mobileNav: false, accountOpen: false, searchOpen: false, databaseError: null, planKeys: [], redemptions: [], projects: [], workspaceStats: null, currentProject: null, currentScripts: [], currentScript: null, currentVersions: [], currentBuilds: [], currentKeys: [], currentDelivery: null, currentAnalytics: [], currentWebhooks: null, createProjectOpen: false, generatedScriptKey: null, rewardProjectId: null, rewardGateway: null, rewardSteps: [], rewardStepOpen: false, obf: { input: '', output: '', preset: 'luraph', busy: false, error: '', manifest: null, seed: '', sendProjectId: '', opts: null } };
 
 const escapeHtml = (value = '') => String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
 const initials = (value = '') => String(value).trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'N';
@@ -229,7 +230,7 @@ function scriptPage(projectId, scriptId) {
   if (!script || script.id !== scriptId) return `<section class="page">${emptyState('Loading script', 'Fetching script details…')}</section>`;
   const base = `projects/${projectId}/scripts/${scriptId}`;
   const versions = state.currentVersions.length ? `<div class="table-wrap"><table><thead><tr><th>Version</th><th>Created</th><th>Created by</th><th>Size</th><th>Actions</th></tr></thead><tbody>${state.currentVersions.map(version => `<tr><td><b>v${version.version_number}</b></td><td>${formatDate(version.created_at)}</td><td>${escapeHtml(version.created_by_name || 'Nova user')}</td><td>${Math.ceil(version.source_size / 1024)} KB</td><td><button class="button small secondary" data-action="view-source" data-version-id="${version.id}">View</button> <button class="button small secondary" data-action="restore-version" data-version-id="${version.id}">Restore</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty-copy">No source versions were found.</p>';
-  return `<section class="page"><div class="page-heading"><div><p class="eyebrow">${escapeHtml(state.currentProject?.name || 'Project')}</p><h1>${escapeHtml(script.name)} ${projectStatus(script)}</h1><p class="subheading">${escapeHtml(script.description || 'No description yet.')} · ${escapeHtml(script.licensing_mode.replace('_',' '))}</p></div><div class="heading-actions"><button class="button secondary" data-route="projects/${projectId}/keys">${icon('key',15)} Keys</button><button class="button primary" data-action="save-source">Save new version</button></div></div><nav class="tab-nav"><button class="active" data-route="${base}">Overview</button><button data-action="view-latest-source">Source</button><button data-action="scroll-versions">Versions</button><button data-action="scroll-builds">Builds</button><button data-route="projects/${projectId}/keys">Keys</button><button data-action="script-settings">Settings</button></nav><article class="panel editor-panel"><div class="panel-heading"><div><h2>Source editor</h2><p>Viewing and saving source requires an Owner, Admin, or Developer role.</p></div><span class="plan-badge">Latest: v${script.latest_version || 0}</span></div><textarea id="script-source" class="source-editor" spellcheck="false" placeholder="Select Source or View on a version to load encrypted source."></textarea><p class="empty-copy">Saving always creates a new immutable version. Maximum protection is applied to every script.</p></article><article class="panel versions-panel" id="versions"><div class="panel-heading"><div><h2>Version history</h2><p>Restoring an old version creates a new version; history is never overwritten.</p></div></div>${versions}</article><article class="panel script-settings-panel" id="script-settings" hidden><div class="panel-heading"><div><h2>Script settings</h2><p>Every script uses Nova Auth’s single maximum profile.</p></div></div><form id="script-settings-form" class="stack-form"><div class="form-grid"><label>Name<input name="name" value="${escapeHtml(script.name)}" required /></label><label>Description<input name="description" value="${escapeHtml(script.description)}" /></label></div><div class="form-grid"><label>Protection<select name="protectionProfile"><option value="MAXIMUM" selected>Maximum protection</option></select></label><label>Licensing<select name="licensingMode"><option value="KEY_REQUIRED" ${script.licensing_mode === 'KEY_REQUIRED' ? 'selected' : ''}>Key required</option>${state.entitlements?.features?.keyless ? `<option value="KEYLESS" ${script.licensing_mode === 'KEYLESS' ? 'selected' : ''}>Keyless</option><option value="HYBRID" ${script.licensing_mode === 'HYBRID' ? 'selected' : ''}>Hybrid</option>` : ''}</select></label></div><label><input name="enabled" type="checkbox" ${script.enabled ? 'checked' : ''} /> Enabled</label><label><input name="autoProtect" type="checkbox" ${script.auto_protect ? 'checked' : ''} /> Automatically create a protected build after each source version</label><label><input name="autoPublish" type="checkbox" ${script.auto_publish ? 'checked' : ''} /> Automatically publish verified auto-protected builds</label><div><button class="button primary" type="submit">Save settings</button> <button class="button secondary" type="button" data-action="delete-script">Delete script</button></div></form></article></section>`;
+  return `<section class="page"><div class="page-heading"><div><p class="eyebrow">${escapeHtml(state.currentProject?.name || 'Project')}</p><h1>${escapeHtml(script.name)} ${projectStatus(script)}</h1><p class="subheading">${escapeHtml(script.description || 'No description yet.')} · ${escapeHtml(script.licensing_mode.replace('_',' '))}</p></div><div class="heading-actions"><button class="button secondary" data-route="projects/${projectId}/keys">${icon('key',15)} Keys</button><button class="button primary" data-action="save-source">Save new version</button></div></div><nav class="tab-nav"><button class="active" data-route="${base}">Overview</button><button data-action="view-latest-source">Source</button><button data-action="scroll-versions">Versions</button><button data-action="scroll-builds">Builds</button><button data-route="projects/${projectId}/keys">Keys</button><button data-action="script-settings">Settings</button></nav><article class="panel editor-panel"><div class="panel-heading"><div><h2>Source editor</h2><p>Viewing and saving source requires an Owner, Admin, or Developer role.</p></div><span class="plan-badge">Latest: v${script.latest_version || 0}</span></div><textarea id="script-source" class="source-editor" spellcheck="false" placeholder="Select Source or View on a version to load encrypted source."></textarea><p class="empty-copy">Saving always creates a new immutable version. Turn on <b>auto-obfuscate</b> in script settings to protect every version automatically${script.auto_protect ? ' (currently on' + (script.auto_publish ? ' + auto-publish' : '') + ')' : ' (currently off)'}, or use Protect latest for one-off builds.</p></article><article class="panel versions-panel" id="versions"><div class="panel-heading"><div><h2>Version history</h2><p>Restoring an old version creates a new version; history is never overwritten.</p></div></div>${versions}</article><article class="panel script-settings-panel" id="script-settings" hidden><div class="panel-heading"><div><h2>Script settings</h2><p>Protection, licensing, and auto-obfuscation for this script. Every build uses the hardened pipeline: AST renames, constant protection, control-flow transforms, VM regions, and integrity tripwires.</p></div></div><form id="script-settings-form" class="stack-form"><div class="form-grid"><label>Name<input name="name" value="${escapeHtml(script.name)}" required /></label><label>Description<input name="description" value="${escapeHtml(script.description)}" /></label></div><div class="form-grid"><label>Protection<select name="protectionProfile"><option value="MAXIMUM" selected>Maximum protection</option></select></label><label>Licensing<select name="licensingMode"><option value="KEY_REQUIRED" ${script.licensing_mode === 'KEY_REQUIRED' ? 'selected' : ''}>Key required</option>${state.entitlements?.features?.keyless ? `<option value="KEYLESS" ${script.licensing_mode === 'KEYLESS' ? 'selected' : ''}>Keyless</option><option value="HYBRID" ${script.licensing_mode === 'HYBRID' ? 'selected' : ''}>Hybrid</option>` : ''}</select></label></div><label><input name="enabled" type="checkbox" ${script.enabled ? 'checked' : ''} /> Enabled</label><label class="obf-toggle"><input name="autoProtect" type="checkbox" ${script.auto_protect ? 'checked' : ''} /><span><b>Auto-obfuscate on save</b><small>Automatically create a protected build after each source version.</small></span></label><label class="obf-toggle"><input name="autoPublish" type="checkbox" ${script.auto_publish ? 'checked' : ''} /><span><b>Auto-publish verified builds</b><small>Publish auto-protected builds once they pass verification (needs auto-obfuscate).</small></span></label><div><button class="button primary" type="submit">Save settings</button> <button class="button secondary" type="button" data-action="delete-script">Delete script</button></div></form></article></section>`;
 }
 
 function projectKeysPage(projectId) {
@@ -255,9 +256,148 @@ function docsPage() { const loader='script_key = "NOVA-SCR-..."\nloadstring(game
 
 function apiPage() { return `<section class="page"><div class="page-heading"><div><p class="eyebrow">HTTP interface</p><h1>API & endpoints</h1><p class="subheading">Stable public routes backed by server-side policy enforcement.</p></div></div><div class="api-grid"><article class="panel"><span class="method get">GET</span><h2>/novaauth/loader/:id.lua</h2><p>Returns a static bootstrap that reads <code>script_key</code> at runtime, then starts the loader challenge for a short-lived execution session.</p></article><article class="panel"><span class="method get">GET</span><h2>/reward/:slug</h2><p>Renders a branded reward gateway and issues temporary access only after provider verification.</p></article><article class="panel"><span class="method post">POST</span><h2>Public validation</h2><p>Validation is intentionally performed through loader challenge/session exchange so reusable authorization secrets are not exposed.</p></article></div><article class="panel api-note"><h2>Authentication</h2><p>Dashboard calls use your Supabase user JWT. Service-only database functions are not granted to browser roles.</p></article></section>`; }
 
-function changelogPage() { const entries=[['4 Sep 2026','Delivery hardening','Sealed per-build encrypted envelopes, per-request encrypted payloads, honeypot key-checks, global localization, comment stripping, and challenge velocity caps.'],['1 Sep 2026','Rewards foundation','Added branded reward gateways, Linkvertise/Work.ink/LootLabs verification, temporary keys, cooldowns, country blocks, and generous plan limits.'],['1 Sep 2026','Secure loader sessions','Added one-use challenges, short-lived execution sessions, replay protection, signed manifests, immutable builds, rollback, and killswitches.'],['31 Aug 2026','Projects and versioning','Added projects, encrypted immutable source versions, licensing modes, and script access keys.']]; return `<section class="page"><div class="page-heading"><div><p class="eyebrow">Release notes</p><h1>Changelog</h1><p class="subheading">What changed across Nova Auth.</p></div></div><div class="timeline">${entries.map(([date,title,copy])=>`<article class="panel"><time>${date}</time><span></span><div><h2>${title}</h2><p>${copy}</p></div></article>`).join('')}</div></section>`; }
+function changelogPage() { const entries=[['5 Sep 2026','Obfuscator workspace','Standalone Luraph-grade obfuscation in the Obfuscate tab: AST renames, constant and string protection, control-flow transforms, optional VM virtualization, integrity tripwires, plus per-script auto-obfuscation toggles.'],['4 Sep 2026','Delivery hardening','Sealed per-build encrypted envelopes, per-request encrypted payloads, honeypot key-checks, global localization, comment stripping, and challenge velocity caps.'],['1 Sep 2026','Rewards foundation','Added branded reward gateways, Linkvertise/Work.ink/LootLabs verification, temporary keys, cooldowns, country blocks, and generous plan limits.'],['1 Sep 2026','Secure loader sessions','Added one-use challenges, short-lived execution sessions, replay protection, signed manifests, immutable builds, rollback, and killswitches.'],['31 Aug 2026','Projects and versioning','Added projects, encrypted immutable source versions, licensing modes, and script access keys.']]; return `<section class="page"><div class="page-heading"><div><p class="eyebrow">Release notes</p><h1>Changelog</h1><p class="subheading">What changed across Nova Auth.</p></div></div><div class="timeline">${entries.map(([date,title,copy])=>`<article class="panel"><time>${date}</time><span></span><div><h2>${title}</h2><p>${copy}</p></div></article>`).join('')}</div></section>`; }
 
-function obfuscatorPage() { return `<section class="page"><div class="page-heading"><div><p class="eyebrow">Protection workspace</p><h1>Luau protection</h1><p class="subheading">One hardened profile. Real parser, IR, and VM builds only—no fake Base64 protection.</p></div></div><div class="stat-grid"><article class="stat-card"><div class="stat-top"><span>Profile</span>${icon('shield',15)}</div><strong>Maximum</strong><p>Only protection profile</p></article><article class="stat-card"><div class="stat-top"><span>Pipeline</span>${icon('wand',15)}</div><strong>AST → IR</strong><p>Syntax-aware transformations</p></article><article class="stat-card"><div class="stat-top"><span>Execution</span>${icon('terminal',15)}</div><strong>Hybrid VM</strong><p>Selected verified functions</p></article><article class="stat-card"><div class="stat-top"><span>Publishing</span>${icon('check',15)}</div><strong>Immutable</strong><p>Signed build manifests</p></article></div><article class="panel obfuscator-workspace"><div><h2>Protect through a script build</h2><p>Protection is attached to immutable script versions so raw source is never returned by the loader.</p><button class="button primary" data-route="projects">Choose a project</button></div><div class="pipeline-visual"><span>Parse</span>${icon('arrow',14)}<span>Analyze</span>${icon('arrow',14)}<span>Transform</span>${icon('arrow',14)}<span>IR</span>${icon('arrow',14)}<span>VM</span>${icon('arrow',14)}<span>Verify</span></div></article></section>`; }
+function obfPreset() { return state.obf.preset && PRESETS[state.obf.preset] ? state.obf.preset : 'luraph'; }
+function obfOpts() {
+  const defs = PRESETS[obfPreset()].options;
+  if (!state.obf.opts) state.obf.opts = { ...defs };
+  return state.obf.opts;
+}
+function obfCanUseVM() { return hasFeature(state.entitlements || {}, 'virtualization'); }
+function obfPresetLocked(preset) {
+  if (preset !== 'luarmor' && preset !== 'maximum') return false;
+  if (!state.session) return false;
+  return !isPresetAvailable(preset, state.entitlements || {});
+}
+function obfServerOptions() {
+  const opts = obfOpts();
+  return {
+    virtualize: Boolean(opts.virtualize) && obfCanUseVM(),
+    maxVmRegions: Math.max(0, Math.min(10, Number(opts.maxVmRegions) || 0)),
+    controlFlow: Boolean(opts.controlFlow),
+    envelope: Boolean(opts.envelope),
+    honeypots: Boolean(opts.honeypots),
+    intensity: Math.max(0, Math.min(1, Number(opts.controlFlowIntensity) || 0)),
+  };
+}
+function obfStats() {
+  const manifest = state.obf.manifest;
+  if (!manifest) return '';
+  const inBytes = new TextEncoder().encode(state.obf.input || '').length;
+  const outBytes = new TextEncoder().encode(state.obf.output || '').length;
+  const ratio = inBytes ? (outBytes / inBytes).toFixed(1) : '—';
+  const vm = manifest.vmRegions ?? 0;
+  const fns = (manifest.virtualizedFunctions || []).map(fn => `<code>${escapeHtml(fn)}</code>`).join(' ') || '—';
+  const passes = (manifest.passes || []).length;
+  const catalog = (manifest.passCatalog || []).length;
+  const seed = manifest.seedCommitment ? String(manifest.seedCommitment).slice(0, 12) + '…' : '—';
+  const ms = manifest.elapsedMs ?? '—';
+  return `<article class="panel obf-stats"><div class="panel-heading"><div><p class="eyebrow">Build report</p><h2>What this build did</h2></div><span class="plan-badge">${escapeHtml(manifest.preset || manifest.pipeline || 'custom')}</span></div><div class="obf-stat-grid"><span><small>Input</small><b>${inBytes.toLocaleString()} B</b></span><span><small>Output</small><b>${outBytes.toLocaleString()} B</b></span><span><small>Blowup</small><b>×${ratio}</b></span><span><small>Passes</small><b>${passes} / ${catalog}</b></span><span><small>VM regions</small><b>${vm}</b></span><span><small>Build time</small><b>${ms} ms</b></span><span><small>Seed commitment</small><b><code>${escapeHtml(seed)}</code></b></span></div><p class="empty-copy">Virtualized functions: ${fns}</p><details class="obf-passes"><summary>Applied passes (${passes})</summary><div class="obf-pass-list">${(manifest.passes || []).map(p => `<code>${escapeHtml(p)}</code>`).join(' ')}</div></details></article>`;
+}
+
+function obfuscatorPage() {
+  const preset = obfPreset();
+  const opts = obfOpts();
+  const canVM = obfCanUseVM();
+  const presetCards = Object.entries(PRESETS).map(([id, def]) => {
+    const locked = obfPresetLocked(id);
+    return `<button class="obf-preset ${preset === id ? 'selected' : ''}" data-obf-preset="${id}" ${locked ? 'disabled title="Requires a plan with virtualization"' : ''}><span><b>${escapeHtml(def.label)}${locked ? ' 🔒' : ''}</b><small>${escapeHtml(def.desc)}</small></span>${preset === id ? icon('check', 14) : ''}</button>`;
+  }).join('');
+  const toggle = (key, label, hint) => `<label class="obf-toggle"><input type="checkbox" data-obf-opt="${key}" ${opts[key] ? 'checked' : ''} /><span><b>${label}</b><small>${hint}</small></span></label>`;
+  const vmNote = state.session && !canVM
+    ? `<p class="empty-copy">${icon('alert', 13)} Virtualization is a paid plan feature. Luarmor and Maximum presets plus the VM toggle unlock with Basic or higher — other layers run fully on every plan.</p>`
+    : !state.session
+      ? `<p class="empty-copy">Signed-out preview: every preset runs locally in your browser. Sign in to protect via the server pipeline and save outputs as script versions.</p>`
+      : '';
+  const manifest = state.obf.manifest;
+  return `<section class="page obf-page"><div class="page-heading"><div><p class="eyebrow">Protection workspace</p><h1>Obfuscator</h1><p class="subheading">Standalone Luraph-grade engine v${escapeHtml(OBFUSCATOR_VERSION)} · ${OBF_PASS_CATALOG.length} passes · runs locally, nothing uploaded unless you choose server protect.</p></div><div class="heading-actions"><button class="button secondary" data-action="obf-sample">${icon('wand', 15)} Load sample</button><button class="button primary" data-action="obf-run" ${state.obf.busy ? 'disabled' : ''}>${icon('shield', 15)} ${state.obf.busy ? 'Obfuscating…' : 'Obfuscate'}</button></div></div>`
+  + `<div class="stat-grid"><article class="stat-card"><div class="stat-top"><span>AST transforms</span>${icon('wand', 15)}</div><strong>${opts.renameLocals ? 'On' : 'Off'}</strong><p>Scope-aware renames, boolean/nil rewrites</p></article><article class="stat-card"><div class="stat-top"><span>Constants</span>${icon('shield', 15)}</div><strong>${opts.encryptNumbers ? 'Locked' : 'Off'}</strong><p>Hex, binary, folded numbers · byte-escaped strings</p></article><article class="stat-card"><div class="stat-top"><span>Control flow</span>${icon('terminal', 15)}</div><strong>${opts.controlFlow ? Math.round((opts.controlFlowIntensity || 0) * 100) + '%' : 'Off'}</strong><p>Opaque predicates, junk loops, flattening</p></article><article class="stat-card"><div class="stat-top"><span>VM regions</span>${icon('check', 15)}</div><strong>${opts.virtualize && canVM ? (opts.maxVmRegions || 0) : opts.virtualize ? 'Locked' : 'Off'}</strong><p>Bytecode virtualization with integrity tripwires</p></article></div>`
+  + `<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Preset</p><h2>Protection strength</h2><p>Presets fill the toggles below. Fine-tune anything afterwards.</p></div></div><div class="obf-presets">${presetCards}</div>${vmNote}</article>`
+  + `<article class="panel"><div class="panel-heading"><div><p class="eyebrow">Layers</p><h2>What to apply</h2><p>Every layer is semantics-preserving and fail-closed.</p></div></div><div class="obf-toggles">`
+  + toggle('renameLocals', 'AST renaming', 'Luraph-style short locals, params, loop vars')
+  + toggle('encryptNumbers', 'Number protection', 'Hex, binary, underscore layouts + additive splits')
+  + `<label class="obf-toggle"><span><b>String protection</b><small>Byte escapes, fragment concat, or encrypted table</small></span><select data-obf-opt="encryptStrings"><option value="escape" ${opts.encryptStrings === 'escape' ? 'selected' : ''}>Byte escapes</option><option value="split" ${opts.encryptStrings === 'split' ? 'selected' : ''}>Split + concat</option><option value="table" ${opts.encryptStrings === 'table' ? 'selected' : ''}>Encrypted table</option><option value="off" ${!opts.encryptStrings || opts.encryptStrings === 'off' ? 'selected' : ''}>Off</option></select></label>`
+  + toggle('stringTable', 'String table shuffle', 'Hoist literals into a shuffled local table')
+  + toggle('localizeGlobals', 'Global localization', 'Cache game, math, string, bit32 in random locals')
+  + toggle('controlFlow', 'Control-flow transforms', 'Opaque branches, junk loops, chunk wrapper')
+  + `<label class="obf-toggle"><span><b>Flow intensity</b><small>How aggressively to inject decoy flow</small></span><input type="range" min="0" max="100" value="${Math.round((opts.controlFlowIntensity || 0) * 100)}" data-obf-opt="controlFlowIntensity" /></label>`
+  + `<label class="obf-toggle ${canVM || !state.session ? '' : 'locked'}"><input type="checkbox" data-obf-opt="virtualize" ${opts.virtualize ? 'checked' : ''} ${canVM || !state.session ? '' : 'disabled'} /><span><b>VM virtualization ${canVM || !state.session ? '' : '(plan locked)'}</b><small>Compile functions to randomized bytecode regions</small></span></label>`
+  + `<label class="obf-toggle"><span><b>Max VM regions</b><small>Cap on auto-virtualized functions (0–10)</small></span><input type="number" min="0" max="10" value="${opts.maxVmRegions ?? 6}" data-obf-opt="maxVmRegions" /></label>`
+  + toggle('integrity', 'Integrity tripwires', 'Pool/code length checks, invalid-constant traps')
+  + toggle('honeypots', 'Honeypot branches', 'Dead getgenv key-check decoys for dumpers')
+  + toggle('envelope', 'Self-decoding envelope', 'Whole payload becomes one xor+base64 blob')
+  + toggle('minify', 'Minify', 'Strip comments and indentation')
+  + `</div><div class="obf-seed"><label>Build seed (optional)<input data-obf-opt="seed" value="${escapeHtml(state.obf.seed || '')}" placeholder="Empty = fresh randomness every build" autocomplete="off" /><small>Same seed + same input = identical output. The seed itself never appears in builds.</small></label></div></article>`
+  + (state.obf.error ? `<div class="form-notice error">${icon('alert', 16)}<span>${escapeHtml(state.obf.error)}</span></div>` : '')
+  + `<div class="obf-editors"><article class="panel"><div class="panel-heading"><div><h2>Input Luau</h2><p>Paste source or upload a .lua file. Stays in your browser.</p></div><div class="heading-actions"><label class="button secondary small file-upload">Upload<input type="file" accept=".lua,.luau,text/plain" data-action="obf-file" /></label><button class="button secondary small" data-action="obf-clear">Clear</button></div></div><textarea id="obf-input" class="source-editor" spellcheck="false" placeholder="-- Paste Luau here, e.g. print(&quot;hello world!&quot;)">${escapeHtml(state.obf.input || '')}</textarea><div class="obf-run-row"><button class="button primary" data-action="obf-run" ${state.obf.busy ? 'disabled' : ''}>${icon('wand', 15)} Obfuscate locally</button>${state.session ? `<button class="button secondary" data-action="obf-server" ${state.obf.busy ? 'disabled' : ''}>${icon('shield', 15)} Protect via server</button>` : `<button class="button secondary" data-route="sign-in">Sign in for server builds</button>`}</div><p class="empty-copy">Tip: mark hot functions with <code>--!nova-vm</code> on the line above <code>local function</code> to force virtualization; add <code>--!nova-no-vm</code> to keep a function native.</p></article>`
+  + `<article class="panel"><div class="panel-heading"><div><h2>Obfuscated output</h2><p>${manifest ? `Built with ${escapeHtml(manifest.preset || manifest.pipeline || 'custom')} profile.` : 'Your protected code appears here.'}</p></div><div class="heading-actions"><button class="button secondary small" data-action="obf-copy" ${state.obf.output ? '' : 'disabled'}>${icon('copy', 14)} Copy</button><button class="button secondary small" data-action="obf-download" ${state.obf.output ? '' : 'disabled'}>Download</button></div></div><textarea id="obf-output" class="source-editor" spellcheck="false" readonly placeholder="-- Obfuscated output">${escapeHtml(state.obf.output || '')}</textarea>${obfStats()}`
+  + (state.session && state.projects.length && state.obf.output ? `<form id="obf-send-form" class="obf-send"><label>Save output as a new script<select name="projectId">${state.projects.map(p => `<option value="${p.id}" ${state.obf.sendProjectId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}</select></label><label>Script name<input name="scriptName" maxlength="100" placeholder="My protected script" required /></label><button class="button primary small" type="submit">Save as script v1</button></form><p class="empty-copy">Saving creates an encrypted immutable version. Turn on auto-obfuscation in that script's settings to protect every future version.</p>` : state.session && state.obf.output ? `<p class="empty-copy">Create a project first to save outputs as versioned scripts.</p>` : '')
+  + `</article></div></section>`;
+}
+
+function obfCollectOptions() {
+  const opts = obfOpts();
+  document.querySelectorAll('[data-obf-opt]').forEach(el => {
+    const key = el.dataset.obfOpt;
+    if (key === 'seed') { state.obf.seed = el.value; return; }
+    if (el.type === 'checkbox') opts[key] = el.checked;
+    else if (el.type === 'range') opts[key === 'controlFlowIntensity' ? 'controlFlowIntensity' : key] = Number(el.value) / 100;
+    else if (el.type === 'number') opts[key] = Math.max(0, Math.min(10, Number(el.value) || 0));
+    else if (el.tagName === 'SELECT') opts[key] = el.value === 'off' ? false : el.value;
+    else opts[key] = el.value;
+  });
+  if (state.session && !obfCanUseVM()) opts.virtualize = false;
+  return opts;
+}
+async function obfRunLocal() {
+  obfCollectOptions();
+  const input = document.querySelector('#obf-input')?.value ?? state.obf.input ?? '';
+  state.obf.input = input;
+  state.obf.error = '';
+  state.obf.manifest = null;
+  state.obf.output = '';
+  if (!input.trim()) { state.obf.error = 'Paste Luau source first.'; render(); return; }
+  state.obf.busy = true;
+  render();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  try {
+    const opts = { ...obfOpts(), seed: (state.obf.seed || '').trim() || undefined };
+    if (opts.encryptStrings === 'off') opts.encryptStrings = false;
+    if (state.session && !obfCanUseVM()) opts.virtualize = false;
+    const result = obfuscate(input, { ...opts });
+    state.obf.output = result.source;
+    state.obf.manifest = { ...result.manifest, preset: obfPreset() };
+    toast(`Obfuscated with ${PRESETS[obfPreset()].label}: ${result.manifest.vmRegions} VM region(s).`);
+  } catch (error) {
+    state.obf.error = error.message || 'Obfuscation failed.';
+  } finally {
+    state.obf.busy = false;
+    render();
+    document.querySelector('#obf-output')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+async function obfRunServer() {
+  obfCollectOptions();
+  const input = document.querySelector('#obf-input')?.value ?? state.obf.input ?? '';
+  state.obf.input = input;
+  state.obf.error = '';
+  if (!input.trim()) { state.obf.error = 'Paste Luau source first.'; render(); return; }
+  state.obf.busy = true;
+  render();
+  try {
+    const result = await sourceOperation({ action: 'obfuscate', source: input, options: obfServerOptions() });
+    state.obf.output = result.source;
+    state.obf.manifest = { ...(result.manifest || {}), preset: 'server-' + obfPreset() };
+    toast(`Server build complete: ${result.manifest?.vmRegions ?? 0} VM region(s).`);
+  } catch (error) {
+    state.obf.error = error.message || 'Server protection failed.';
+  } finally {
+    state.obf.busy = false;
+    render();
+    document.querySelector('#obf-output')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
 
 function rewardPage() {
   const project=state.projects.find(item=>item.id===state.rewardProjectId)||state.projects[0]; const g=state.rewardGateway;
@@ -405,6 +545,83 @@ function bind() {
   document.querySelector('[data-action="copy-loader"]')?.addEventListener('click', async event => { await navigator.clipboard.writeText(event.currentTarget.dataset.loaderCommand); toast('Loader command copied.'); });
   document.querySelectorAll('[data-key-action]').forEach(button => button.addEventListener('click', async () => { const action = button.dataset.keyAction; if (action === 'REVOKE' && !confirm('Revoke this script key permanently?')) return; if (action === 'DELETE' && !confirm('Delete this script key? This cannot be undone.')) return; if (action === 'RESET_DEVICES' && !confirm('Reset this key’s HWID binding? The next device to use it will become bound.')) return; let expiresAt = null; if (action === 'EXTEND') { const days = Number(prompt('New total expiry in days from now (1–36500):', '30')); if (!Number.isInteger(days) || days < 1 || days > 36500) return toast('Enter a whole number between 1 and 36500.', 'error'); expiresAt = new Date(Date.now() + days * 86400000).toISOString(); } button.disabled = true; try { await updateScriptKey(button.dataset.keyId, action, expiresAt); toast(action === 'EXTEND' ? 'Key expiry updated.' : action === 'RESET_DEVICES' ? 'HWID binding reset.' : `Key ${action.toLowerCase()}d.`); await hydrateProjectRoute(); } catch (error) { toast(error.message || 'Could not update key.', 'error'); button.disabled = false; } }));
   document.querySelector('[data-action="reload-keys"]')?.addEventListener('click', loadKeys);
+  document.querySelectorAll('[data-obf-preset]').forEach(button => button.addEventListener('click', () => {
+    if (button.disabled) return;
+    state.obf.preset = button.dataset.obfPreset;
+    state.obf.opts = { ...PRESETS[state.obf.preset].options };
+    render();
+  }));
+  document.querySelectorAll('[data-obf-opt]').forEach(el => el.addEventListener('change', () => {
+    const key = el.dataset.obfOpt;
+    obfCollectOptions();
+    render();
+    const restore = document.querySelector(`[data-obf-opt="${key}"]`);
+    if (restore && restore !== document.activeElement && (restore.tagName === 'SELECT' || restore.type === 'checkbox')) restore.focus({ preventScroll: true });
+  }));
+  document.querySelector('#obf-input')?.addEventListener('input', event => { state.obf.input = event.currentTarget.value; });
+  document.querySelectorAll('[data-action="obf-run"]').forEach(button => button.addEventListener('click', () => void obfRunLocal()));
+  document.querySelector('[data-action="obf-server"]')?.addEventListener('click', () => void obfRunServer());
+  document.querySelector('[data-action="obf-sample"]')?.addEventListener('click', () => {
+    state.obf.input = 'local greeting = "hello world!"\n\n--!nova-vm\nlocal function calculate(x, y)\n  local total = x + y\n  return total * 2\nend\n\nprint(greeting, calculate(4, 5))';
+    state.obf.output = '';
+    state.obf.manifest = null;
+    state.obf.error = '';
+    render();
+    toast('Sample loaded. Pick a preset and hit Obfuscate.');
+  });
+  document.querySelector('[data-action="obf-clear"]')?.addEventListener('click', () => {
+    state.obf.input = '';
+    state.obf.output = '';
+    state.obf.manifest = null;
+    state.obf.error = '';
+    render();
+  });
+  document.querySelector('[data-action="obf-file"]')?.addEventListener('change', async event => {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    if (file.size > 1048576) { toast('Files must be 1 MB or smaller.', 'error'); return; }
+    state.obf.input = await file.text();
+    state.obf.output = '';
+    state.obf.manifest = null;
+    state.obf.error = '';
+    render();
+  });
+  document.querySelector('[data-action="obf-copy"]')?.addEventListener('click', async () => {
+    if (!state.obf.output) return;
+    await navigator.clipboard.writeText(state.obf.output);
+    toast('Obfuscated output copied.');
+  });
+  document.querySelector('[data-action="obf-download"]')?.addEventListener('click', () => {
+    if (!state.obf.output) return;
+    const blob = new Blob([state.obf.output], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `nova-obfuscated-${obfPreset()}.lua`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  });
+  document.querySelector('#obf-send-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const projectId = String(data.get('projectId'));
+      const name = String(data.get('scriptName')).trim();
+      if (name.length < 2) { formMessage(form, 'Script name must contain at least 2 characters.'); button.disabled = false; return; }
+      const result = await sourceOperation({ action: 'create-script', projectId, name, description: `Obfuscated in the Obfuscate tab (${obfPreset()} preset).`, protectionProfile: 'MAXIMUM', licensingMode: 'KEY_REQUIRED', source: state.obf.output || state.obf.input });
+      state.projects = await listProjects();
+      toast('Script saved as version 1. Enable auto-obfuscation in its settings.');
+      navigate(`projects/${projectId}/scripts/${result.script.id}`, true);
+    } catch (error) {
+      formMessage(form, error.message || 'Could not save script.');
+      button.disabled = false;
+    }
+  });
 }
 
 window.addEventListener('popstate', () => { state.route = currentRoute(); render(); void hydrateProjectRoute(); });

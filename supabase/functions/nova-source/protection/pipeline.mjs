@@ -1,6 +1,6 @@
 import { Language, Parser } from "web-tree-sitter";
 import { BuildRandom, sha256Hex } from "./random.mjs";
-import { PASS_CATALOG, analyzeSymbols, envelopeWrap, honeypotBranches, localizeGlobals, minifySource, rangesForAnnotated, renameFunctionLocals, transformLiterals, walk } from "./transforms.mjs";
+import { PASS_CATALOG, analyzeSymbols, controlFlowHarden, envelopeWrap, honeypotBranches, localizeGlobals, minifySource, rangesForAnnotated, renameFunctionLocals, transformLiterals, walk } from "./transforms.mjs";
 import { virtualizeAnnotatedFunctions } from "./vm.mjs";
 
 export { PASS_CATALOG } from "./transforms.mjs";
@@ -44,10 +44,17 @@ export async function parseLuau(source) {
   return tree;
 }
 
-export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
+export async function protectLuau(source, { maxPasses = 36, seed, options = {} } = {}) {
   if (typeof source !== "string" || !source.length || new TextEncoder().encode(source).byteLength > 1_048_576) throw new Error("PROTECTION_INPUT_LIMIT_EXCEEDED");
   const started = performance.now();
   const rng = await BuildRandom.create(seed);
+  // Optional stages (all default on — existing callers pass no options).
+  // `virtualize:false` honors plans without VM / per-script opt-out.
+  const wantVirtualization = options.virtualize !== false && (options.maxVmRegions ?? 10) > 0;
+  const wantControlFlow = options.controlFlow !== false;
+  const wantEnvelope = options.envelope !== false;
+  const wantHoneypots = options.honeypots !== false;
+  const intensity = Math.max(0, Math.min(1, options.intensity ?? 0.8));
   const inputTree = await parseLuau(source);
   const analysis = analyzeSymbols(inputTree, source);
   const renamed = renameFunctionLocals(inputTree, source, rng);
@@ -57,13 +64,19 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
   // exact current source. This prevents stale offsets from corrupting scripts.
   const renamedTree = await parseLuau(renamed.source);
   renamedTree.delete();
-  const virtualized = await virtualizeAnnotatedFunctions(renamed.source, parseLuau, rng);
+  // Optional virtualization: off leaves (and strips) `--!nova-vm` markers so
+  // functions stay native. Required regions never downgrade when enabled.
+  const vmInput = wantVirtualization ? renamed.source : renamed.source.replace(/--!nova-vm[^\n]*\n?/g, "");
+  const virtualized = wantVirtualization
+    ? await virtualizeAnnotatedFunctions(vmInput, parseLuau, rng, { maxRegions: options.maxVmRegions ?? 10 })
+    : { source: vmInput, regions: 0, functions: [], configurations: [] };
   const protectedTree = await parseLuau(virtualized.source);
   const excludedRanges = rangesForAnnotated(protectedTree, virtualized.source);
   const transformed = transformLiterals(protectedTree, virtualized.source, rng, excludedRanges);
   protectedTree.delete();
   // Late hardening stages: globals lose their landmarks, comments and
-  // indentation are stripped, and the whole payload is sealed inside a
+  // indentation are stripped, control flow is flattened with opaque
+  // predicates and junk injection, and the whole payload is sealed inside a
   // per-build randomized envelope. Dead honeypot key-checks stay OUTSIDE the
   // envelope on purpose: static dumpers find them first and waste their time
   // flipping branches in code that never runs.
@@ -71,12 +84,21 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
   const localized = localizeGlobals(locTree, transformed.source, rng);
   locTree.delete();
   const minified = await minifySource(localized.source, parseLuau);
-  const honeypots = honeypotBranches(rng);
-  const enveloped = envelopeWrap(minified.source, rng);
+  let flowed = minified.source;
+  let flowApplied = [];
+  if (wantControlFlow) {
+    const flow = await controlFlowHarden(minified.source, parseLuau, rng, intensity);
+    flowed = flow.source;
+    flowApplied = flow.applied;
+  }
+  const honeypots = wantHoneypots ? honeypotBranches(rng) : "";
+  const enveloped = wantEnvelope ? envelopeWrap(flowed, rng) : { source: flowed };
   // Summary marker stays outside the envelope: the per-region markers are
   // sealed inside the blob by design, but owners and tests still get a
   // grep-able proof of how many VM regions a build carries.
-  const composed = `${honeypots}\n--!nova-generated-region(regions=${virtualized.regions})\n${enveloped.source}`;
+  const composed = wantHoneypots
+    ? `${honeypots}\n--!nova-generated-region(regions=${virtualized.regions})\n${enveloped.source}`
+    : `--!nova-generated-region(regions=${virtualized.regions})\n${enveloped.source}`;
   // The envelope stub is generated code with its own math/string/table/bit32
   // landmarks; localize it together with everything else so no engine-global
   // name survives anywhere in the artifact.
@@ -95,6 +117,9 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
   if (renamed.renamed.some((item) => item.kind === "local")) applied.add("local-identifier-renaming");
   if (renamed.renamed.some((item) => item.kind === "parameter")) applied.add("parameter-renaming");
   if (transformed.applied.includes("numeric-rewrite")) applied.add("decimal-additive-splitting");
+  for (const name of transformed.applied) {
+    if (PASS_CATALOG.some((pass) => pass.name === name)) applied.add(name);
+  }
   if (transformed.applied.includes("string-layout")) applied.add("string-byte-escaping");
   if (transformed.applied.includes("boolean-rewrite")) applied.add("boolean-negation-rewrite");
   if (transformed.applied.includes("nil-rewrite")) applied.add("nil-expression-rewrite");
@@ -103,8 +128,9 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
     applied.add("comment-stripping");
     applied.add("syntax-aware-minification");
   }
-  applied.add("honeypot-decoys");
-  applied.add("envelope-wrap");
+  for (const name of flowApplied) applied.add(name);
+  if (wantHoneypots) applied.add("honeypot-decoys");
+  if (wantEnvelope) applied.add("envelope-wrap");
   if (virtualized.configurations.some((config) => config.usesCalls)) applied.add("call-and-field-virtualization");
   if (virtualized.regions) {
     ["constant-pool-permutation", "constant-tag-randomization", "constant-number-masking", "constant-string-xor-layout", "ir-lowering", "ir-stack-verification", "ir-superinstruction-fusion", "slot-remapping", "opcode-permutation", "opcode-mask-randomization", "operand-mask-randomization", "handler-order-randomization", "handler-polymorphism", "helper-layout-randomization", "section-layout-randomization", "region-isolation"].forEach((name) => applied.add(name));
@@ -121,14 +147,23 @@ export async function protectLuau(source, { maxPasses = 36, seed } = {}) {
       irVersion: 2,
       vmVerifier: "nova-stack-verifier-2",
       formatVersion: 2,
-      envelope: "xor-b64-envelope-v1",
+      envelope: wantEnvelope ? "xor-b64-envelope-v1" : "none",
       seedCommitment: rng.commitment,
       inputHash: await sha256Hex(source),
       outputHash: await sha256Hex(finalSource),
       localizedGlobals: localizedAll,
-      honeypots: 2,
+      honeypots: wantHoneypots ? 2 : 0,
       commentsStripped: minified.removed,
-      passes: [...applied].filter((name) => availablePasses.includes(name) || name.startsWith("instruction-") || name.startsWith("dispatcher-") || ["global-localization", "comment-stripping", "honeypot-decoys", "envelope-wrap", "call-and-field-virtualization", "syntax-aware-minification"].includes(name)),
+      controlFlow: flowApplied,
+      protectionOptions: {
+        virtualize: wantVirtualization,
+        maxVmRegions: options.maxVmRegions ?? 10,
+        controlFlow: wantControlFlow,
+        envelope: wantEnvelope,
+        honeypots: wantHoneypots,
+        intensity,
+      },
+      passes: [...applied].filter((name) => availablePasses.includes(name) || name.startsWith("instruction-") || name.startsWith("dispatcher-") || ["global-localization", "comment-stripping", "honeypot-decoys", "envelope-wrap", "call-and-field-virtualization", "syntax-aware-minification", "opaque-predicate-branches", "junk-loop-injection", "dead-branch-injection", "control-flow-flattening", "chunk-while-wrapper", "luraph-numeric-folding", "binary-literal-layout", "underscore-literal-layout"].includes(name)),
       passCatalog: PASS_CATALOG.map((pass) => pass.name),
       scopes: analysis.scopes.length,
       symbols: analysis.symbols.length,

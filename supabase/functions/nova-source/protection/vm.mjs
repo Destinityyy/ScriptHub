@@ -474,7 +474,7 @@ function buildRegion(fn, rng, regionIndex) {
   };
 }
 
-export async function virtualizeAnnotatedFunctions(source, parseLuau, rng) {
+export async function virtualizeAnnotatedFunctions(source, parseLuau, rng, { maxRegions = 10 } = {}) {
   const tree = await parseLuau(source);
   const declarations = named(tree.rootNode, "function_declaration");
   const explicitStarts = new Set(annotatedFunctions(tree, source).map((node) => node.startIndex));
@@ -509,7 +509,7 @@ export async function virtualizeAnnotatedFunctions(source, parseLuau, rng) {
     if (/getgenv|KEY_TIER|KEY_|script_key|premium|changeme/i.test(text)) sensitive.push(fn);
     else ordinary.push(fn);
   }
-  const autoBudget = 10;
+  const autoBudget = Math.max(0, Math.min(10, maxRegions));
   const pickedSensitive = sensitive.slice(0, autoBudget);
   const pickedOrdinary = rng.shuffle(ordinary).slice(0, Math.max(0, autoBudget - pickedSensitive.length));
   const compiled = [...required, ...pickedSensitive, ...pickedOrdinary];

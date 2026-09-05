@@ -97,7 +97,27 @@ function detectTierGating(sourceText: string) {
   return { hasAssignmentBackdoor, hasTierRead };
 }
 
-async function createProtectedBuild(ctx: any, scriptId: string, versionId: string, publish = false) {
+function protectionOptions(raw: unknown) {
+  // Whitelisted, clamped obfuscation options for `protect-version` and the
+  // stateless `obfuscate` action (Obfuscate tab server path). Everything
+  // defaults on so existing callers are unaffected; `virtualize:false`
+  // honors plans without VM and per-script opt-out.
+  const input = (raw ?? {}) as Record<string, unknown>;
+  const bool = (value: unknown, fallback: boolean) =>
+    typeof value === "boolean" ? value : fallback;
+  const regions = Number(input.maxVmRegions ?? 10);
+  const intensity = Number(input.intensity ?? 0.8);
+  return {
+    virtualize: bool(input.virtualize, true),
+    maxVmRegions: Number.isFinite(regions) ? Math.max(0, Math.min(10, Math.floor(regions))) : 10,
+    controlFlow: bool(input.controlFlow, true),
+    envelope: bool(input.envelope, true),
+    honeypots: bool(input.honeypots, true),
+    intensity: Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.8,
+  };
+}
+
+async function createProtectedBuild(ctx: any, scriptId: string, versionId: string, publish = false, options: Record<string, unknown> = {}) {
   const startedAt = performance.now();
   const { source } = await loadVersionSource(ctx, scriptId, versionId);
   const sourceText = decoder.decode(source);
@@ -106,7 +126,7 @@ async function createProtectedBuild(ctx: any, scriptId: string, versionId: strin
   // Keep the parser/VM runtime off create-script and save-version cold starts.
   // Those actions only encrypt and store source; protection is loaded on demand.
   const { protectLuau } = await import("./protection/pipeline.mjs");
-  const result = await protectLuau(sourceText, { maxPasses: 36 });
+  const result = await protectLuau(sourceText, { maxPasses: 36, options });
   const artifact = encoder.encode(result.source);
   if (artifact.byteLength > 4 * 1024 * 1024) throw new Error("PROTECTED_BUILD_TOO_LARGE");
   const actorResult = await ctx.supabase.auth.getUser();
@@ -144,7 +164,16 @@ export default {
       if (action === "save-version") return json({ version: await storeVersion(ctx, String(body.scriptId), sourceBytes(body.source)) }, 201);
       if (action === "get-source") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ versionId: version.id, source: decoder.decode(source) }); }
       if (action === "restore-version") { const { version, source } = await loadVersionSource(ctx, String(body.scriptId), String(body.versionId)); return json({ version: await storeVersion(ctx, String(body.scriptId), source, version.id) }, 201); }
-      if (action === "protect-version") return json({ build: await createProtectedBuild(ctx, String(body.scriptId), String(body.versionId), body.publish === true) }, 201);
+      if (action === "protect-version") return json({ build: await createProtectedBuild(ctx, String(body.scriptId), String(body.versionId), body.publish === true, protectionOptions(body.options)) }, 201);
+      // Stateless obfuscation for the Obfuscate tab: runs the same hardened
+      // pipeline without creating scripts, versions, or builds. Output is
+      // never stored; size limits are enforced by the pipeline itself.
+      if (action === "obfuscate") {
+        if (typeof body.source !== "string" || !body.source.trim()) return json({ error: "SOURCE_REQUIRED" }, 400);
+        const { protectLuau } = await import("./protection/pipeline.mjs");
+        const result = await protectLuau(body.source, { maxPasses: 36, options: protectionOptions(body.options) });
+        return json({ source: result.source, manifest: result.manifest }, 200);
+      }
       return json({ error: "INVALID_ACTION" }, 400);
     } catch (error) { return fail(error); }
   }),
