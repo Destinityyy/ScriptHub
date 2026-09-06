@@ -35,6 +35,12 @@ create unique index if not exists nova_scripts_project_game_unique on public.nov
 create unique index if not exists nova_scripts_project_universal_unique on public.nova_scripts(project_id) where is_universal and deleted_at is null;
 
 -- ---------- Enriched project / script readers (backward compatible, additive) ----------
+-- Return types change (new columns), so DROP first: CREATE OR REPLACE cannot
+-- change OUT params (Postgres 42P13).
+
+drop function if exists public.nova_get_project(uuid);
+drop function if exists public.nova_list_project_scripts(uuid);
+drop function if exists public.nova_get_script(uuid);
 
 create or replace function public.nova_get_project(p_project_id uuid)
 returns table (
