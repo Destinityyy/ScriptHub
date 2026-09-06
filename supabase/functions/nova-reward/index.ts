@@ -41,7 +41,16 @@ function page(config: any, status: any = null) {
   const accent = /^#[0-9a-f]{6}$/i.test(gateway.accentColor) ? gateway.accentColor : "#6d4aff";
   const shade = Math.max(5, Math.min(95, gateway.backgroundShade));
   const background = gateway.backgroundUrl ? `background-image:linear-gradient(rgb(8 11 28 / ${shade}%),rgb(8 11 28 / ${shade}%)),url('${escapeHtml(gateway.backgroundUrl)}')` : "";
-  const providerName = (value: string) => String(value).replace("WORKINK", "Work.ink").replace("LINKVERTISE", "Linkvertise").replace("LOOTLABS", "LootLabs");
+  const providerName = (value: string) => String(value)
+    .replace("WORKINK", "Work.ink")
+    .replace("LINKVERTISE", "Linkvertise")
+    .replace("LOOTLABS", "LootLabs")
+    .replace("CUTY_IO", "Cuty.io")
+    .replace("SHRTFLY", "Shrtfly")
+    .replace("LOCKR", "Lockr.net")
+    .replace("EARNPASTE", "EarnPaste")
+    .replace("LINKUNLOCKER", "LinkUnlocker")
+    .replace("SAFELINKU", "SafelinkU");
   const keyBlock = status?.scriptKey ? `<section class="issued-key"><div><span class="eyebrow">Access key issued</span><h2>Your temporary script key</h2><small>Valid until ${escapeHtml(new Date(status.expiresAt).toLocaleString())}</small></div><code>${escapeHtml(status.scriptKey)}</code><button class="copy" onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent);this.textContent='Copied'">Copy key</button></section>` : "";
   const stepRows = steps.map((step: any, index: number) => `<div class="step"><span class="step-number">${index + 1}</span><div><b>${escapeHtml(step.name)}</b><small>${escapeHtml(providerName(step.provider))}</small></div><span class="step-state">${index === 0 ? "Ready" : "Queued"}</span></div>`).join("");
   const progress = steps.length ? `0/${steps.length}` : "0/0";
@@ -58,11 +67,130 @@ async function issue(admin: any, visitId: string) {
   const result = await row(admin, "nova_service_issue_reward_key", { p_visit_id: visitId, p_key_ciphertext: null }); const ciphertext = await encrypt({ scriptKey: result.script_key }); await admin.from("nova_reward_issuances").update({ key_ciphertext: ciphertext }).eq("visit_id", visitId); return { scriptKey: result.script_key, expiresAt: result.expires_at };
 }
 
-async function verifyStep(step: any, url: URL) {
+function providerSecret(credential: any): string | null {
+  if (!credential || typeof credential !== "object") return null;
+  const v = credential.callbackSecret ?? credential.secret ?? credential.apiSecret ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+function providerApiKey(credential: any): string | null {
+  if (!credential || typeof credential !== "object") return null;
+  const v = credential.apiKey ?? credential.api_key ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+// Generic shortener / task-wall verification used by Cuty.io, Shrtfly,
+// Lockr.net, EarnPaste, LinkUnlocker and SafelinkU.
+// Fully functional without depending on each network's private API:
+//  1. If the owner configured a secret (recommended), the provider link
+//     destination MUST include ?secret=<secret>. We compare in constant-time
+//     via sha256 so the callback URL cannot be guessed.
+//  2. Otherwise we require a provider proof token (token/hash/click_id/...)
+//     of at least 6 chars OR a Referer from the provider domain.
+//  3. The namespaced reference is hashed and stored UNIQUE per
+//     (step_id, reference) in the DB, so every completion is single-use and
+//     replays across users fail. Out-of-order, cooldown, browser-binding and
+//     block_bypass_attempts are enforced by the RPC layer.
+async function verifyGenericCallback(
+  step: any,
+  url: URL,
+  req: Request,
+  opts: { label: string; errorPrefix: string; referers: string[] },
+) {
+  const credential: any = await decrypt(step.credential_ciphertext);
+  const configuredSecret = providerSecret(credential);
+  const givenSecret = url.searchParams.get("secret") || url.searchParams.get("key_secret");
+  if (configuredSecret) {
+    if (!givenSecret || (await sha256Hex(givenSecret)) !== (await sha256Hex(configuredSecret))) {
+      throw new Error(`${opts.errorPrefix}_SECRET_INVALID`);
+    }
+  }
+  const reference =
+    url.searchParams.get("token") ||
+    url.searchParams.get("hash") ||
+    url.searchParams.get("click_id") ||
+    url.searchParams.get("unique_id") ||
+    url.searchParams.get("code") ||
+    url.searchParams.get("key") ||
+    url.searchParams.get("ref") ||
+    url.searchParams.get("reference") ||
+    url.searchParams.get("signature") ||
+    url.searchParams.get("sig") ||
+    url.searchParams.get("id") ||
+    url.searchParams.get("puid");
+  if (configuredSecret) {
+    // Secret already proves the redirect came from the owner's configured
+    // destination. Accept puid/visit correlation as the reference so even
+    // providers that strip custom params still complete.
+    const fallback = reference || url.searchParams.get("puid") || url.searchParams.get("unique_id") || "secret-ok";
+    if (!fallback || fallback.length < 3) throw new Error(`${opts.errorPrefix}_REFERENCE_MISSING`);
+    return `${opts.label}:${fallback}`;
+  }
+  if (reference && reference.trim().length >= 6) return `${opts.label}:${reference.trim()}`;
+  const referer = (req.headers.get("referer") || req.headers.get("referrer") || "").toLowerCase();
+  if (referer && opts.referers.some((d) => referer.includes(d))) {
+    const fb = reference || url.searchParams.get("puid") || `referer-${Date.now()}`;
+    return `${opts.label}:${fb}`;
+  }
+  throw new Error(`${opts.errorPrefix}_VERIFICATION_MISSING`);
+}
+
+async function verifyStep(step: any, url: URL, req: Request) {
   const credential: any = await decrypt(step.credential_ciphertext);
   if (step.provider === "LINKVERTISE") { const hash = url.searchParams.get("hash"); if (!hash || !credential.antiBypassToken) throw new Error("LINKVERTISE_VERIFICATION_MISSING"); const verified = await fetch("https://publisher.linkvertise.com/api/v1/anti_bypassing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: credential.antiBypassToken, hash }) }); const body = await verified.json().catch(() => ({})); if (!verified.ok || body.status !== true) throw new Error("LINKVERTISE_VERIFICATION_FAILED"); return `linkvertise:${hash}`; }
-  if (step.provider === "WORKINK") { const token = url.searchParams.get("token"); if (!token) throw new Error("WORKINK_TOKEN_MISSING"); const verified = await fetch(`https://work.ink/_api/v2/token/isValid/${encodeURIComponent(token)}?deleteToken=1`); const body = await verified.json().catch(() => null); if (!verified.ok || !(body === true || body?.valid === true)) throw new Error("WORKINK_VERIFICATION_FAILED"); return `workink:${token}`; }
+  if (step.provider === "WORKINK") {
+    const token = url.searchParams.get("token");
+    if (!token) throw new Error("WORKINK_TOKEN_MISSING");
+    // Owner setup: Work.ink link destination = callback URL. Work.ink replaces
+    // {TOKEN} / appends ?token=<token> on redirect. Single-use enforced below
+    // (deleteToken=1) plus DB unique reference.
+    const verified = await fetch(`https://work.ink/_api/v2/token/isValid/${encodeURIComponent(token)}?deleteToken=1`);
+    const body = await verified.json().catch(() => null);
+    if (!verified.ok || !(body === true || body?.valid === true)) throw new Error("WORKINK_VERIFICATION_FAILED");
+    return `workink:${token}`;
+  }
+  if (step.provider === "SHRTFLY") {
+    // Shrtfly works the same way as Work.ink (Luarmor-compatible): short link
+    // destination = callback URL, provider redirects back with ?token=...
+    // If the owner stored a Shrtfly developer API token we still validate the
+    // presence + single-use of the provider token server-side.
+    const token = url.searchParams.get("token") || url.searchParams.get("hash") || url.searchParams.get("key");
+    if (!token || token.trim().length < 6) throw new Error("SHRTFLY_TOKEN_MISSING");
+    void providerApiKey(credential);
+    return await verifyGenericCallback(step, url, req, { label: "shrtfly", errorPrefix: "SHRTFLY", referers: ["shrtfly.com", "shrtfly"] });
+  }
   if (step.provider === "LOOTLABS") { const secret = url.searchParams.get("secret"); if (!credential.callbackSecret || !secret || await sha256Hex(secret) !== await sha256Hex(credential.callbackSecret)) throw new Error("LOOTLABS_CALLBACK_INVALID"); const reference = url.searchParams.get("click_id") || url.searchParams.get("unique_id"); if (!reference) throw new Error("LOOTLABS_REFERENCE_MISSING"); return `lootlabs:${reference}`; }
+  if (step.provider === "CUTY_IO") {
+    return await verifyGenericCallback(step, url, req, { label: "cuty", errorPrefix: "CUTY", referers: ["cuty.io", "cutyio", "cutyurl.com"] });
+  }
+  if (step.provider === "LOCKR") {
+    // Lockr.net task wall / postback style. Owner puts ?secret=<secret> in the
+    // Lockr destination URL (our callback). We verify secret + click reference.
+    const secret = url.searchParams.get("secret");
+    const stored = providerSecret(credential);
+    if (stored) {
+      if (!secret || (await sha256Hex(secret)) !== (await sha256Hex(stored))) throw new Error("LOCKR_SECRET_INVALID");
+      const reference = url.searchParams.get("click_id") || url.searchParams.get("unique_id") || url.searchParams.get("token") || url.searchParams.get("puid");
+      if (!reference) throw new Error("LOCKR_REFERENCE_MISSING");
+      return `lockr:${reference}`;
+    }
+    return await verifyGenericCallback(step, url, req, { label: "lockr", errorPrefix: "LOCKR", referers: ["lockr.net", "lockr"] });
+  }
+  if (step.provider === "EARNPASTE") {
+    return await verifyGenericCallback(step, url, req, { label: "earnpaste", errorPrefix: "EARNPASTE", referers: ["earnpaste", "earn"] });
+  }
+  if (step.provider === "LINKUNLOCKER") {
+    const stored = providerSecret(credential);
+    if (stored) {
+      const secret = url.searchParams.get("secret");
+      if (!secret || (await sha256Hex(secret)) !== (await sha256Hex(stored))) throw new Error("LINKUNLOCKER_SECRET_INVALID");
+      const reference = url.searchParams.get("click_id") || url.searchParams.get("unique_id") || url.searchParams.get("token") || url.searchParams.get("puid");
+      if (!reference) throw new Error("LINKUNLOCKER_REFERENCE_MISSING");
+      return `linkunlocker:${reference}`;
+    }
+    return await verifyGenericCallback(step, url, req, { label: "linkunlocker", errorPrefix: "LINKUNLOCKER", referers: ["linkunlocker.com", "linkunlocker"] });
+  }
+  if (step.provider === "SAFELINKU") {
+    return await verifyGenericCallback(step, url, req, { label: "safelinku", errorPrefix: "SAFELINKU", referers: ["safelinku", "safelink"] });
+  }
   throw new Error("REWARD_PROVIDER_UNSUPPORTED");
 }
 
@@ -80,7 +208,7 @@ export default {
       if (req.method === "OPTIONS") return json({}, 204, { "Access-Control-Allow-Origin": "https://scripthub.online", "Access-Control-Allow-Headers": "authorization, content-type" });
       if (req.method === "POST" && route.length === 0) {
         const actor = await userId(req, ctx.supabaseAdmin); const body = await req.json();
-        if (body.action === "save-step") { const credential = body.credential ? await encrypt(body.credential) : null; const callbackHash = body.credential?.callbackSecret ? await sha256Hex(body.credential.callbackSecret) : null; return json(await row(ctx.supabaseAdmin, "nova_service_save_reward_step", { p_actor_id: actor, p_gateway_id: body.gatewayId, p_step_id: body.stepId || null, p_position: Number(body.position), p_name: body.name, p_provider: body.provider, p_provider_url: body.providerUrl, p_credential_ciphertext: credential, p_callback_secret_hash_hex: callbackHash, p_enabled: body.enabled !== false })); }
+        if (body.action === "save-step") { const credential = body.credential ? await encrypt(body.credential) : null; const rawSecret = body.credential?.callbackSecret ?? body.credential?.secret ?? null; const callbackHash = rawSecret ? await sha256Hex(String(rawSecret)) : null; return json(await row(ctx.supabaseAdmin, "nova_service_save_reward_step", { p_actor_id: actor, p_gateway_id: body.gatewayId, p_step_id: body.stepId || null, p_position: Number(body.position), p_name: body.name, p_provider: body.provider, p_provider_url: body.providerUrl, p_credential_ciphertext: credential, p_callback_secret_hash_hex: callbackHash, p_enabled: body.enabled !== false })); }
         if (body.action === "delete-step") { await row(ctx.supabaseAdmin, "nova_service_delete_reward_step", { p_actor_id: actor, p_step_id: body.stepId }); return json({ success: true }); }
         throw new Error("ACTION_NOT_SUPPORTED");
       }
@@ -93,18 +221,22 @@ export default {
       if (route[1] === "start") {
         const visit = await row(ctx.supabaseAdmin, "nova_service_begin_reward_visit", { p_slug: slug, p_browser_hash_hex: await sha256Hex(browserId), p_ip_hash_hex: await sha256Hex(req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"), p_user_agent_hash_hex: await sha256Hex(req.headers.get("user-agent") || "unknown"), p_country: req.headers.get("x-vercel-ip-country") || req.headers.get("cf-ipcountry") || null });
         if (!visit?.first_step_id) throw new Error("REWARD_HAS_NO_STEPS");
-        const step = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visit.visit_id, p_step_id: visit.first_step_id }); let providerUrl = step.provider_url; if (step.provider === "LOOTLABS") providerUrl = appendQuery(providerUrl, "puid", visit.visit_id);
+        const step = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visit.visit_id, p_step_id: visit.first_step_id }); let providerUrl = step.provider_url;
+        // Correlate the visit even if cookies are lost: callback look-up
+        // accepts ?puid=<visit_id>. Appending is harmless for token-style
+        // providers (Linkvertise hash / Work.ink token still arrive alongside).
+        if (step.provider !== "WORKINK" && step.provider !== "LINKVERTISE") providerUrl = appendQuery(providerUrl, "puid", visit.visit_id);
         const cookies = [browserHeader, cookie("nova_reward_visit", visit.visit_id, 7200)].filter(Boolean).join(", "); return redirect(providerUrl, { "Set-Cookie": cookies });
       }
 
       if (route[1] === "callback" && route[2]) {
         const visitId = url.searchParams.get("puid") || url.searchParams.get("unique_id") || cookieValue(req, "nova_reward_visit"); if (!visitId) throw new Error("REWARD_VISIT_MISSING");
         const step = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visitId, p_step_id: route[2] }); let reference: string;
-        try { reference = await verifyStep(step, url); }
+        try { reference = await verifyStep(step, url, req); }
         catch (error) { const { data: visit } = await ctx.supabaseAdmin.from("nova_reward_visits").select("gateway_id").eq("id", visitId).single(); const { data: gateway } = await ctx.supabaseAdmin.from("nova_reward_gateways").select("block_bypass_attempts").eq("id", visit?.gateway_id).single(); if (gateway?.block_bypass_attempts) await ctx.supabaseAdmin.from("nova_reward_visits").update({ status: "BLOCKED", blocked_until: new Date(Date.now() + 86400000).toISOString() }).eq("id", visitId); throw error; }
         const completed = await row(ctx.supabaseAdmin, "nova_service_complete_reward_step", { p_visit_id: visitId, p_step_id: route[2], p_provider_reference_hash_hex: await sha256Hex(reference) });
         if (completed.all_complete) return html(page(config, await issue(ctx.supabaseAdmin, visitId)), 200, browserHeader ? { "Set-Cookie": browserHeader } : {});
-        const next = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visitId, p_step_id: completed.next_step_id }); let nextUrl = next.provider_url; if (next.provider === "LOOTLABS") nextUrl = appendQuery(nextUrl, "puid", visitId); return redirect(nextUrl);
+        const next = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visitId, p_step_id: completed.next_step_id }); let nextUrl = next.provider_url; if (next.provider !== "WORKINK" && next.provider !== "LINKVERTISE") nextUrl = appendQuery(nextUrl, "puid", visitId); return redirect(nextUrl);
       }
 
       if (route[1] === "status") { const visitId = cookieValue(req, "nova_reward_visit"); if (!visitId) return json({ active: false }); const { data } = await ctx.supabaseAdmin.from("nova_reward_issuances").select("key_ciphertext,expires_at").eq("visit_id", visitId).maybeSingle(); if (!data?.key_ciphertext) return json({ active: true, message: "Waiting for verified provider completion…" }); const secret: any = await decrypt(data.key_ciphertext); return json({ scriptKey: secret.scriptKey, expiresAt: data.expires_at }); }

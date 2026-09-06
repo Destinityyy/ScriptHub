@@ -129,6 +129,13 @@ export async function revokeBuild(buildId) { return rpc('nova_revoke_build', { p
 export async function getProjectAnalytics(projectId) { return (await rpc('nova_get_project_analytics', { p_project_id: projectId })) || []; }
 export async function getProjectWebhooks(projectId) { return row(await rpc('nova_get_project_webhooks', { p_project_id: projectId })); }
 export async function updateProjectWebhooks(projectId, input) { return row(await rpc('nova_update_project_webhooks', { p_project_id: projectId, p_enabled: input.enabled, p_logs_webhook_url: input.logsUrl || null, p_alert_webhook_url: input.alertUrl || null })); }
+export async function listProjectMembers(projectId) { return (await rpc('nova_list_project_members', { p_project_id: projectId })) || []; }
+export async function inviteProjectMember(projectId, email, role) { return row(await rpc('nova_invite_project_member_by_email', { p_project_id: projectId, p_email: email, p_role: role })); }
+export async function updateProjectMemberRole(projectId, userId, role) { return row(await rpc('nova_update_project_member_role', { p_project_id: projectId, p_user_id: userId, p_role: role })); }
+export async function removeProjectMember(projectId, userId) { return rpc('nova_remove_project_member', { p_project_id: projectId, p_user_id: userId }); }
+export async function getProjectLoader(projectId) { return row(await rpc('nova_get_project_loader', { p_project_id: projectId })); }
+export async function updateProjectLoader(projectId, input) { return row(await rpc('nova_update_project_loader', { p_project_id: projectId, p_universal_script_id: input.universalScriptId || null, p_enabled: input.enabled, p_killswitch: input.killswitch })); }
+export async function updateScriptRouting(scriptId, input) { return row(await rpc('nova_update_script_routing', { p_script_id: scriptId, p_game_id: input.gameId || null, p_is_universal: Boolean(input.isUniversal) })); }
 export async function getRewardGateway(projectId) { return row(await rpc('nova_get_reward_gateway', { p_project_id: projectId })); }
 export async function saveRewardGateway(projectId, input) { return row(await rpc('nova_save_reward_gateway', {
   p_project_id: projectId,

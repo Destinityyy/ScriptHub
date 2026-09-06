@@ -157,11 +157,15 @@ function wrapSessionPayload(artifactText: string) {
     `return (assert(loadstring(table.concat(${S}))))()`;
 }
 function staticStub(slug: string) {
-  // Static per-script loader: the copied command carries no key and no string
-  // concatenation. The stub reads script_key (plain global or getgenv) plus
-  // the game id at runtime and starts the normal challenge flow as its second
+  // Static loader (per-script AND project universal): the copied command
+  // carries no key and no string concatenation. The stub reads script_key
+  // (plain global or getgenv) plus the game id at runtime via
+  // tostring(game.GameId) and starts the normal challenge flow as its second
   // request. Served without validation or database access; every authorization
   // check still happens in the challenge/session exchange that follows.
+  // Project slugs additionally auto-route server-side: exact game_id match
+  // wins, otherwise the project's universal script loads. The stub itself is
+  // obfuscated via rbxcrypt before delivery (see tryRbxCryptLoader).
   const base = `${PUBLIC_LOADER_ORIGIN}/${slug}.lua`;
   return `local _k=script_key\nif (_k==nil or _k=="") and getgenv then _k=getgenv().script_key end\nif type(_k)~="string" then _k="" end\nlocal _u=${JSON.stringify(base)} .. (_k ~= "" and "/" .. _k or "") .. "?game_id=" .. tostring(game.GameId)\nlocal _ok,_r=pcall(function() return game:HttpGet(_u) end)\nif not _ok then print("[NovaAuth]: Connection failed: "..tostring(_r)) error(_r) end\nlocal _f,_e=loadstring(_r)\nif not _f then print("[NovaAuth]: Authentication failed.") error(_e or "Nova Auth delivery failed") end\nreturn _f()`;
 }
@@ -276,15 +280,38 @@ export default {
       const deviceId = url.searchParams.get("device_id") || requestDeviceId(req);
       if (discordId && discordId.length > 64) throw new Error("DELIVERY_FAILED");
       if (deviceId && deviceId.length > 512) throw new Error("DELIVERY_FAILED");
-      const challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_loader_challenge", {
-        p_loader_slug: slug,
-        p_key: key,
-        p_discord_id: discordId,
-        p_device_id: deviceId,
-        p_game_id: gameId,
-        p_secret_hash_hex: await sha256Hex(challengeSecret),
-        p_ua_hash_hex: uaHashHex,
-      });
+      // Obfuscated delivery: every bootstrap + payload below passes through
+      // tryRbxCryptLoader, including the universal project dispatcher.
+      // Resolve order: per-script slug first, then project slug which
+      // auto-routes by game.GameId (exact match else universal fallback).
+      const secretHashHex = await sha256Hex(challengeSecret);
+      let challenge: any = null;
+      try {
+        challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_loader_challenge", {
+          p_loader_slug: slug,
+          p_key: key,
+          p_discord_id: discordId,
+          p_device_id: deviceId,
+          p_game_id: gameId,
+          p_secret_hash_hex: secretHashHex,
+          p_ua_hash_hex: uaHashHex,
+        });
+      } catch (scriptError) {
+        const scriptMessage = scriptError instanceof Error ? scriptError.message : "";
+        if (scriptMessage !== "LOADER_NOT_FOUND") throw scriptError;
+        // Project universal dispatcher: checks game id, auto-loads matching
+        // game script, falls back to universal script. Throws
+        // GAME_NOT_SUPPORTED when nothing matches (fail-closed).
+        challenge = await rpcRow(ctx.supabaseAdmin, "nova_begin_project_loader_challenge", {
+          p_project_slug: slug,
+          p_key: key,
+          p_discord_id: discordId,
+          p_device_id: deviceId,
+          p_game_id: gameId,
+          p_secret_hash_hex: secretHashHex,
+          p_ua_hash_hex: uaHashHex,
+        });
+      }
       return response(await tryRbxCryptLoader(luaBootstrap(`${PUBLIC_LOADER_ORIGIN}/session/${challenge.challenge_id}/${challengeSecret}`)));
     } catch (error) {
       const message = error instanceof Error ? error.message : "DELIVERY_FAILED";
