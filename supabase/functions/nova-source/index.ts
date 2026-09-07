@@ -8,14 +8,11 @@ const decoder = new TextDecoder();
 const BUILD_BUCKET = "nova-protected-builds";
 
 const RBXCRYPT_API_URL = "https://rbxcrypt.cc/api/obfuscate";
-const RBXCRYPT_API_KEY_FALLBACK = "13jdw071vxrimtou9m41mbz6sl";
 
 function rbxcryptKey() {
-  try {
-    return Deno.env.get("RBXCRYPT_API_KEY") || RBXCRYPT_API_KEY_FALLBACK;
-  } catch {
-    return RBXCRYPT_API_KEY_FALLBACK;
-  }
+  const key = Deno.env.get("RBXCRYPT_API_KEY");
+  if (!key) throw new Error("RBXCRYPT_API_KEY not configured");
+  return key;
 }
 
 // Per-plan manual obfuscation quotas for the Obfuscate tab.
