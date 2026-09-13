@@ -25,6 +25,21 @@ Enable the Discord provider and configure its callback URL in Discord as supplie
 
 The app uses real Supabase Auth sessions, password reset, email confirmation, and Discord OAuth. Supabase Auth currently stores password hashes with bcrypt; an Argon2id requirement would need a separate identity provider or custom auth service, rather than a client-side change.
 
+## Edge Functions
+
+Deploy the functions and set secrets after the migration is applied:
+
+```powershell
+supabase secrets set NOVA_REWARD_CREDENTIAL_KEY="<random secret>"
+supabase secrets set RBXCRYPT_API_KEY="<rbxcrypt.cc api key>"
+supabase functions deploy nova-reward
+supabase functions deploy nova-source
+supabase functions deploy nova-loader
+supabase functions deploy discord-logger
+```
+
+`NOVA_REWARD_CREDENTIAL_KEY` derives the AES-GCM key used by `nova-reward`. Provider credentials entered in the reward admin UI are encrypted with it inside the edge function and only that ciphertext is stored in `nova_reward_steps.credential_ciphertext`; the database never sees plaintext secrets.
+
 ## Verification
 
 ```powershell

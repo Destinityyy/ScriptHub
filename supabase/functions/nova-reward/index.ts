@@ -4,11 +4,22 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const PUBLIC_ORIGIN = "https://scripthub.online/reward";
 const encoder = new TextEncoder();
 
-function json(body: unknown, status = 200, headers: HeadersInit = {}) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers } });
+function cors(req?: Request): HeadersInit {
+  const origin = req?.headers.get("origin");
+  if (!origin) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Headers": req?.headers.get("access-control-request-headers") || "authorization, apikey, content-type, x-client-info",
+    "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin",
+  };
 }
-function html(body: string, status = 200, headers: HeadersInit = {}) {
-  const responseHeaders = new Headers(headers);
+function json(body: unknown, status = 200, headers: HeadersInit = {}, req?: Request) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...cors(req), ...headers } });
+}
+function html(body: string, status = 200, headers: HeadersInit = {}, req?: Request) {
+  const responseHeaders = new Headers({ ...cors(req), ...headers });
   responseHeaders.set("content-type", "text/html; charset=utf-8");
   responseHeaders.set("cache-control", "no-store");
   responseHeaders.set("referrer-policy", "no-referrer");
@@ -16,7 +27,7 @@ function html(body: string, status = 200, headers: HeadersInit = {}) {
   responseHeaders.set("content-security-policy", "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'self'");
   return new Response(body, { status, headers: responseHeaders });
 }
-const redirect = (url: string, headers: HeadersInit = {}) => new Response(null, { status: 302, headers: { Location: url, "Cache-Control": "no-store", ...headers } });
+const redirect = (url: string, headers: HeadersInit = {}, req?: Request) => new Response(null, { status: 302, headers: { Location: url, "Cache-Control": "no-store", ...cors(req), ...headers } });
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char]!));
 function base64Url(bytes: Uint8Array) { let raw = ""; for (const byte of bytes) raw += String.fromCharCode(byte); return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); }
 function fromBase64Url(value: string) { const normalized = value.replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=")); return Uint8Array.from(raw, char => char.charCodeAt(0)); }
@@ -198,23 +209,23 @@ export default {
   fetch: async (req: Request) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_SECRET_KEY");
-    if (!supabaseUrl || !serviceKey) return json({ error: "REWARD_SERVICE_NOT_CONFIGURED" }, 503);
+    if (!supabaseUrl || !serviceKey) return json({ error: "REWARD_SERVICE_NOT_CONFIGURED" }, 503, {}, req);
     const ctx = {
       supabase: createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }),
       supabaseAdmin: createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }),
     };
     try {
       const url = new URL(req.url); const route = parts(url);
-      if (req.method === "OPTIONS") return json({}, 204, { "Access-Control-Allow-Origin": "https://scripthub.online", "Access-Control-Allow-Headers": "authorization, content-type" });
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...cors(req) } });
       if (req.method === "POST" && route.length === 0) {
         const actor = await userId(req, ctx.supabaseAdmin); const body = await req.json();
-        if (body.action === "save-step") { const credential = body.credential ? await encrypt(body.credential) : null; const rawSecret = body.credential?.callbackSecret ?? body.credential?.secret ?? null; const callbackHash = rawSecret ? await sha256Hex(String(rawSecret)) : null; return json(await row(ctx.supabaseAdmin, "nova_service_save_reward_step", { p_actor_id: actor, p_gateway_id: body.gatewayId, p_step_id: body.stepId || null, p_position: Number(body.position), p_name: body.name, p_provider: body.provider, p_provider_url: body.providerUrl, p_credential_ciphertext: credential, p_callback_secret_hash_hex: callbackHash, p_enabled: body.enabled !== false })); }
-        if (body.action === "delete-step") { await row(ctx.supabaseAdmin, "nova_service_delete_reward_step", { p_actor_id: actor, p_step_id: body.stepId }); return json({ success: true }); }
+        if (body.action === "save-step") { const credential = body.credential ? await encrypt(body.credential) : null; const rawSecret = body.credential?.callbackSecret ?? body.credential?.secret ?? null; const callbackHash = rawSecret ? await sha256Hex(String(rawSecret)) : null; return json(await row(ctx.supabaseAdmin, "nova_service_save_reward_step", { p_actor_id: actor, p_gateway_id: body.gatewayId, p_step_id: body.stepId || null, p_position: Number(body.position), p_name: body.name, p_provider: body.provider, p_provider_url: body.providerUrl, p_credential_ciphertext: credential, p_callback_secret_hash_hex: callbackHash, p_enabled: body.enabled !== false }), 200, {}, req); }
+        if (body.action === "delete-step") { await row(ctx.supabaseAdmin, "nova_service_delete_reward_step", { p_actor_id: actor, p_step_id: body.stepId }); return json({ success: true }, 200, {}, req); }
         throw new Error("ACTION_NOT_SUPPORTED");
       }
 
-      const slug = route[0]; if (!slug) return json({ service: "nova-reward", status: "ok" });
-      const config = await row(ctx.supabaseAdmin, "nova_service_get_reward_public", { p_slug: slug }); if (!config) return html("<h1>Reward not found</h1>", 404);
+      const slug = route[0]; if (!slug) return json({ service: "nova-reward", status: "ok" }, 200, {}, req);
+      const config = await row(ctx.supabaseAdmin, "nova_service_get_reward_public", { p_slug: slug }); if (!config) return html("<h1>Reward not found</h1>", 404, {}, req);
       let browserId = cookieValue(req, "nova_reward_browser"); const newBrowser = !browserId; if (!browserId) browserId = randomToken();
       const browserHeader = newBrowser ? cookie("nova_reward_browser", browserId) : "";
 
@@ -226,7 +237,7 @@ export default {
         // accepts ?puid=<visit_id>. Appending is harmless for token-style
         // providers (Linkvertise hash / Work.ink token still arrive alongside).
         if (step.provider !== "WORKINK" && step.provider !== "LINKVERTISE") providerUrl = appendQuery(providerUrl, "puid", visit.visit_id);
-        const cookies = [browserHeader, cookie("nova_reward_visit", visit.visit_id, 7200)].filter(Boolean).join(", "); return redirect(providerUrl, { "Set-Cookie": cookies });
+        const cookies = [browserHeader, cookie("nova_reward_visit", visit.visit_id, 7200)].filter(Boolean).join(", "); return redirect(providerUrl, { "Set-Cookie": cookies }, req);
       }
 
       if (route[1] === "callback" && route[2]) {
@@ -235,15 +246,15 @@ export default {
         try { reference = await verifyStep(step, url, req); }
         catch (error) { const { data: visit } = await ctx.supabaseAdmin.from("nova_reward_visits").select("gateway_id").eq("id", visitId).single(); const { data: gateway } = await ctx.supabaseAdmin.from("nova_reward_gateways").select("block_bypass_attempts").eq("id", visit?.gateway_id).single(); if (gateway?.block_bypass_attempts) await ctx.supabaseAdmin.from("nova_reward_visits").update({ status: "BLOCKED", blocked_until: new Date(Date.now() + 86400000).toISOString() }).eq("id", visitId); throw error; }
         const completed = await row(ctx.supabaseAdmin, "nova_service_complete_reward_step", { p_visit_id: visitId, p_step_id: route[2], p_provider_reference_hash_hex: await sha256Hex(reference) });
-        if (completed.all_complete) return html(page(config, await issue(ctx.supabaseAdmin, visitId)), 200, browserHeader ? { "Set-Cookie": browserHeader } : {});
-        const next = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visitId, p_step_id: completed.next_step_id }); let nextUrl = next.provider_url; if (next.provider !== "WORKINK" && next.provider !== "LINKVERTISE") nextUrl = appendQuery(nextUrl, "puid", visitId); return redirect(nextUrl);
+        if (completed.all_complete) return html(page(config, await issue(ctx.supabaseAdmin, visitId)), 200, browserHeader ? { "Set-Cookie": browserHeader } : {}, req);
+        const next = await row(ctx.supabaseAdmin, "nova_service_get_reward_step", { p_visit_id: visitId, p_step_id: completed.next_step_id }); let nextUrl = next.provider_url; if (next.provider !== "WORKINK" && next.provider !== "LINKVERTISE") nextUrl = appendQuery(nextUrl, "puid", visitId); return redirect(nextUrl, {}, req);
       }
 
-      if (route[1] === "status") { const visitId = cookieValue(req, "nova_reward_visit"); if (!visitId) return json({ active: false }); const { data } = await ctx.supabaseAdmin.from("nova_reward_issuances").select("key_ciphertext,expires_at").eq("visit_id", visitId).maybeSingle(); if (!data?.key_ciphertext) return json({ active: true, message: "Waiting for verified provider completion…" }); const secret: any = await decrypt(data.key_ciphertext); return json({ scriptKey: secret.scriptKey, expiresAt: data.expires_at }); }
+      if (route[1] === "status") { const visitId = cookieValue(req, "nova_reward_visit"); if (!visitId) return json({ active: false }, 200, {}, req); const { data } = await ctx.supabaseAdmin.from("nova_reward_issuances").select("key_ciphertext,expires_at").eq("visit_id", visitId).maybeSingle(); if (!data?.key_ciphertext) return json({ active: true, message: "Waiting for verified provider completion…" }, 200, {}, req); const secret: any = await decrypt(data.key_ciphertext); return json({ scriptKey: secret.scriptKey, expiresAt: data.expires_at }, 200, {}, req); }
 
       const visitId = cookieValue(req, "nova_reward_visit"); let status = null;
       if (visitId) { const { data } = await ctx.supabaseAdmin.from("nova_reward_issuances").select("key_ciphertext,expires_at").eq("visit_id", visitId).maybeSingle(); if (data?.key_ciphertext) { const secret: any = await decrypt(data.key_ciphertext); status = { scriptKey: secret.scriptKey, expiresAt: data.expires_at }; } else status = { active: true }; }
-      return html(page(config, status), 200, browserHeader ? { "Set-Cookie": browserHeader } : {});
-    } catch (error) { const message = error instanceof Error ? error.message : "REWARD_FAILED"; const status = message.includes("NOT_FOUND") ? 404 : message.includes("AUTH") || message.includes("ACCESS") ? 401 : message.includes("COOLDOWN") || message.includes("BLOCK") || message.includes("LIMIT") ? 429 : 400; return json({ error: message }, status); }
+      return html(page(config, status), 200, browserHeader ? { "Set-Cookie": browserHeader } : {}, req);
+    } catch (error) { const message = error instanceof Error ? error.message : "REWARD_FAILED"; const status = message.includes("NOT_FOUND") ? 404 : message.includes("AUTH") || message.includes("ACCESS") ? 401 : message.includes("COOLDOWN") || message.includes("BLOCK") || message.includes("LIMIT") ? 429 : 400; return json({ error: message }, status, {}, req); }
   },
 };
