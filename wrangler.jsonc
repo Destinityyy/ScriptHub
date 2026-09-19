@@ -2,8 +2,7 @@
   "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration-schema.json",
   "name": "scripthub",
   "compatibility_date": "2026-09-19",
-  "main": "./worker.js",
-  "assets": { "directory": "./dist" },
+  "pages_build_output_dir": "dist",
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "f1454e204e087f6c441d76d1994b5456",
     "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_iAKg6jlUcIE0L4xUC4WWYw_AaJl195T",
