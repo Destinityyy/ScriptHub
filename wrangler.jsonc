@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration-schema.json",
-  "name": "scripthub",
+  "name": "scripthubmain",
   "compatibility_date": "2026-09-19",
   "pages_build_output_dir": "dist",
   "vars": {
