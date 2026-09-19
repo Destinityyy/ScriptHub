@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/generate-config.mjs",
+    "build:pages": "node scripts/build-pages.mjs",
     "dev": "node scripts/generate-config.mjs && npx -y serve -p 3000 .",
     "check:novaauth": "node --check novaauth/app.js && node --check novaauth/config.js && node --check novaauth/supabase.js && node --check novaauth/entitlements.js && node --check novaauth/obfuscator.js",
     "test:novaauth-security": "node --test tests/nova-loader-security.test.mjs",

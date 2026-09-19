@@ -4,3 +4,4 @@ node_modules/
 src/utils/supabase/config.js
 .vercel
 .env*
+dist/

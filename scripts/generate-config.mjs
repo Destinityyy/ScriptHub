@@ -44,6 +44,23 @@ try {
   console.log('.env.local not read or not found. Falling back to process.env.');
 }
 
+// Fall back to wrangler.jsonc vars so Cloudflare Pages builds work even
+// when dashboard environment variables are not yet set.
+if (!supabaseUrl || !supabaseKey) {
+  try {
+    const wranglerRaw = readFileSync(join(__dirname, '../wrangler.jsonc'), 'utf8');
+    const wranglerVars = JSON.parse(wranglerRaw).vars || {};
+    supabaseUrl = supabaseUrl || wranglerVars.NEXT_PUBLIC_SUPABASE_URL || wranglerVars.SUPABASE_URL;
+    supabaseKey =
+      supabaseKey ||
+      wranglerVars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      wranglerVars.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      wranglerVars.SUPABASE_PUBLISHABLE_KEY ||
+      wranglerVars.SUPABASE_ANON_KEY;
+    if (supabaseUrl && supabaseKey) console.log('Using Supabase config from wrangler.jsonc vars.');
+  } catch {}
+}
+
 if (!supabaseUrl || !supabaseKey) {
   console.warn('WARNING: SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY is missing!');
   // Fallbacks if not set to prevent syntax errors
