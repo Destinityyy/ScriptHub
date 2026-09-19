@@ -1,12 +1,11 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "@supabase/supabase-js";
 
 const PUBLIC_ORIGIN = "https://scripthub.online/reward";
 const encoder = new TextEncoder();
 
 function cors(req?: Request): HeadersInit {
-  const origin = req?.headers.get("origin");
-  if (!origin) return {};
+  const origin = req?.headers.get("origin") || "*";
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Headers": req?.headers.get("access-control-request-headers") || "authorization, apikey, content-type, x-client-info",
@@ -207,6 +206,7 @@ async function verifyStep(step: any, url: URL, req: Request) {
 
 export default {
   fetch: async (req: Request) => {
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...cors(req) } });
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_SECRET_KEY");
     if (!supabaseUrl || !serviceKey) return json({ error: "REWARD_SERVICE_NOT_CONFIGURED" }, 503, {}, req);
@@ -216,7 +216,6 @@ export default {
     };
     try {
       const url = new URL(req.url); const route = parts(url);
-      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...cors(req) } });
       if (req.method === "POST" && route.length === 0) {
         const actor = await userId(req, ctx.supabaseAdmin); const body = await req.json();
         if (body.action === "save-step") { const credential = body.credential ? await encrypt(body.credential) : null; const rawSecret = body.credential?.callbackSecret ?? body.credential?.secret ?? null; const callbackHash = rawSecret ? await sha256Hex(String(rawSecret)) : null; return json(await row(ctx.supabaseAdmin, "nova_service_save_reward_step", { p_actor_id: actor, p_gateway_id: body.gatewayId, p_step_id: body.stepId || null, p_position: Number(body.position), p_name: body.name, p_provider: body.provider, p_provider_url: body.providerUrl, p_credential_ciphertext: credential, p_callback_secret_hash_hex: callbackHash, p_enabled: body.enabled !== false }), 200, {}, req); }
