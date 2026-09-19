@@ -1,0 +1,9 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration-schema.json",
+  "name": "scripthub",
+  "compatibility_date": "2026-09-19",
+  "vars": {
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_iAKg6jlUcIE0L4xUC4WWYw_AaJl195T",
+    "NEXT_PUBLIC_SUPABASE_URL": "https://jpyqxpvdssamiizfxmzn.supabase.co"
+  }
+}
